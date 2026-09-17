@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>com.agentnotary</groupId>
+    <artifactId>agent-notary-parent</artifactId>
+    <version>0.1.0-beta1</version>
+    <packaging>pom</packaging>
+    <name>agent-notary-parent</name>
+    <description>
+        Agent Notary — a deterministic, no-model witness/verifier for AI-agent money movements.
+        Phase 0 "beta 1": mandate registration, action ingest (witness mode), double-entry ledger,
+        six deterministic invariants, SHA-256 hash chain, ML-DSA (FIPS 204) journal signing, JSON
+        acta output with detached signature, and an offline verifier CLI.
+    </description>
+
+    <properties>
+        <maven.compiler.release>21</maven.compiler.release>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <junit.version>5.11.3</junit.version>
+        <jackson.version>2.18.1</jackson.version>
+        <bouncycastle.version>1.84</bouncycastle.version>
+        <spring-boot.version>3.5.15</spring-boot.version>
+    </properties>
+
+    <modules>
+        <module>notary-core</module>
+        <module>notary-app</module>
+        <module>acta-verify-cli</module>
+    </modules>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-dependencies</artifactId>
+                <version>${spring-boot.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>org.bouncycastle</groupId>
+                <artifactId>bcprov-jdk18on</artifactId>
+                <version>${bouncycastle.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>${junit.version}</version>
+                <scope>test</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <build>
+        <pluginManagement>
+            <plugins>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <configuration>
+                        <argLine>-Duser.timezone=UTC</argLine>
+                    </configuration>
+                </plugin>
+                <plugin>
+                    <!-- Spring MVC resolves @PathVariable/@RequestParam names by reflection at runtime;
+                         without -parameters the compiled class files drop parameter names and every
+                         @PathVariable throws "Name ... not specified" at request time. spring-boot-starter-parent
+                         sets this by default; this project uses a plain parent pom (only imports the BOM via
+                         dependencyManagement), so it must be set explicitly here. -->
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <configuration>
+                        <parameters>true</parameters>
+                    </configuration>
+                </plugin>
+            </plugins>
+        </pluginManagement>
+    </build>
+</project>

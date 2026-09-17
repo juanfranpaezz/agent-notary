@@ -1,0 +1,37 @@
+package com.agentnotary.core.model;
+
+import java.time.Instant;
+import java.util.Set;
+
+/**
+ * A registered mandate: the authorization scope an agent operates under, on behalf of a principal.
+ * Immutable. A change creates a new {@link #version()} linked via {@link #previousVersion()}; the old
+ * version is never mutated or deleted (ACTA-SPEC-v0.md section 2).
+ *
+ * <p>{@code openingBalanceMinor} seeds the beta-1 shadow ledger used for the "no overdraft" invariant.
+ * This is a beta-1 simplification: the notary does not hold funds and does not sync real rail balances
+ * yet, so a starting balance is accepted at registration time rather than fetched live. See README limits.
+ */
+public record Mandate(
+        String mandateId,
+        int version,
+        Integer previousVersion,
+        String principalId,
+        String agentId,
+        Instant validFrom,
+        Instant validUntil,
+        long perTransactionMaxMinor,
+        long perDayMaxMinor,
+        Set<String> allowedCurrencies,
+        Set<String> counterpartyAllowList,
+        Set<String> counterpartyDenyList,
+        Long approvalRequiredThresholdMinor,
+        long openingBalanceMinor,
+        Instant createdAt) {
+
+    public MandateSnapshot snapshot() {
+        return new MandateSnapshot(mandateId, version, perTransactionMaxMinor, perDayMaxMinor,
+                allowedCurrencies, counterpartyAllowList, counterpartyDenyList,
+                approvalRequiredThresholdMinor, validFrom, validUntil);
+    }
+}

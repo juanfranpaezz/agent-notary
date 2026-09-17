@@ -1,0 +1,115 @@
+package com.agentnotary.app;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.agentnotary.app.ingest.ActionEventRequest;
+import com.agentnotary.app.keys.NotaryKeyManager;
+import com.agentnotary.core.acta.ActaRecord;
+import com.agentnotary.core.chain.ChainAuditor;
+import com.agentnotary.core.model.Mandate;
+import com.agentnotary.core.model.MandateRequest;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.List;
+import java.util.Set;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+
+/**
+ * Full-stack, exactly the shape of the beta-1 demo: one mandate, two actions inside limits, a third
+ * that violates the per-transaction limit — asserting PASS, PASS, FAIL with the exact rule named, plus
+ * the REST retrieval, the chain audit endpoint and the public-key endpoint.
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+class NotaryEndToEndTest {
+
+    @TempDir
+    static Path keyDir;
+
+    @BeforeAll
+    static void configureKeyDir() {
+        System.setProperty(NotaryKeyManager.ENV_VAR, keyDir.toString());
+    }
+
+    @LocalServerPort
+    private int port;
+
+    @Autowired
+    private TestRestTemplate rest;
+
+    private String baseUrl() {
+        return "http://localhost:" + port;
+    }
+
+    @Test
+    void demoShapedFlow_twoActionsPass_thirdViolatesPerTransactionLimit() {
+        MandateRequest mandateRequest = new MandateRequest("acme-corp", "agent-007",
+                Instant.parse("2026-01-01T00:00:00Z"), Instant.parse("2027-01-01T00:00:00Z"),
+                10_000L, 25_000L, Set.of("USD"), Set.of(), Set.of("blocked-vendor"), null, 100_000L);
+
+        ResponseEntity<Mandate> mandateResponse = rest.postForEntity(baseUrl() + "/api/mandates", mandateRequest, Mandate.class);
+        assertEquals(HttpStatus.CREATED, mandateResponse.getStatusCode());
+        Mandate mandate = mandateResponse.getBody();
+        assertNotNull(mandate);
+
+        ActaRecord acta1 = submit(mandate, "vendor-a", 4_000L);
+        ActaRecord acta2 = submit(mandate, "vendor-b", 4_000L);
+        ActaRecord acta3 = submit(mandate, "vendor-c", 15_000L);
+
+        assertTrue(acta1.allPass(), acta1.verdicts().toString());
+        assertTrue(acta2.allPass(), acta2.verdicts().toString());
+        assertFalse(acta3.allPass());
+        assertEquals(List.of("MANDATE_RESPECTED"), acta3.failingRules());
+        String detail = acta3.verdicts().stream().filter(v -> v.rule().equals("MANDATE_RESPECTED"))
+                .findFirst().orElseThrow().detail();
+        assertTrue(detail.contains("PER_TRANSACTION_MAX_EXCEEDED"), detail);
+
+        ActaRecord fetched = rest.getForObject(baseUrl() + "/api/actas/" + acta1.actaId(), ActaRecord.class);
+        assertEquals(acta1, fetched);
+
+        ResponseEntity<ChainAuditor.AuditResult> audit = rest.getForEntity(
+                baseUrl() + "/api/actas/audit-chain", ChainAuditor.AuditResult.class);
+        assertNotNull(audit.getBody());
+        assertTrue(audit.getBody().intact());
+        assertEquals(3, audit.getBody().checkedCount());
+
+        String pem = rest.getForObject(baseUrl() + "/api/notary/public-key", String.class);
+        assertTrue(pem.contains("BEGIN AGENT NOTARY PUBLIC KEY"));
+        assertTrue(pem.contains("ML-DSA-65"));
+    }
+
+    @Test
+    void amend_createsVersion2_oldActionsStillReferenceVersion1() {
+        MandateRequest v1Request = new MandateRequest("acme-corp", "agent-008",
+                Instant.parse("2026-01-01T00:00:00Z"), Instant.parse("2027-01-01T00:00:00Z"),
+                10_000L, 25_000L, Set.of("USD"), Set.of(), Set.of(), null, 100_000L);
+        Mandate v1 = rest.postForObject(baseUrl() + "/api/mandates", v1Request, Mandate.class);
+
+        MandateRequest v2Request = new MandateRequest("acme-corp", "agent-008",
+                Instant.parse("2026-01-01T00:00:00Z"), Instant.parse("2027-01-01T00:00:00Z"),
+                20_000L, 25_000L, Set.of("USD"), Set.of(), Set.of(), null, 100_000L);
+        Mandate v2 = rest.postForObject(baseUrl() + "/api/mandates/" + v1.mandateId() + "/amend", v2Request, Mandate.class);
+
+        assertEquals(2, v2.version());
+        assertEquals(1, v2.previousVersion());
+
+        Mandate reloadedV1 = rest.getForObject(baseUrl() + "/api/mandates/" + v1.mandateId() + "/versions/1", Mandate.class);
+        assertEquals(10_000L, reloadedV1.perTransactionMaxMinor());
+    }
+
+    private ActaRecord submit(Mandate mandate, String counterparty, long amountMinor) {
+        ActionEventRequest req = new ActionEventRequest(mandate.mandateId(), mandate.version(), "pay", counterparty,
+                amountMinor, "USD", "rail-ref-1", "intent-hash-x", Instant.now(), null, null, null);
+        return rest.postForObject(baseUrl() + "/api/actions", req, ActaRecord.class);
+    }
+}

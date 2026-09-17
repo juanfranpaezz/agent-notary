@@ -1,0 +1,144 @@
+package com.agentnotary.core.acta;
+
+import com.agentnotary.core.model.MandateSnapshot;
+import com.agentnotary.core.sign.BcMlDsaSigner;
+import com.agentnotary.core.verifier.InvariantVerifier;
+import com.agentnotary.core.verifier.Verdict;
+import java.util.Base64;
+import java.util.List;
+
+/**
+ * Re-derives an acta's six verdicts, hash and signature purely from the acta's OWN embedded data — no
+ * live mandate registry, no ledger, no chain store. This is exactly what {@code acta-verify-cli} runs
+ * offline, and it is deliberately kept in {@code notary-core} (not the CLI module) so the app's own
+ * tests can run the identical re-verification logic the CLI ships.
+ */
+public final class ActaOfflineVerifier {
+
+    /** {@code hashIntegrityOk}: the record's content (facts + verdicts) has not been altered since it was
+     *  sealed. {@code signatureOk}: the ML-DSA signature verifies under the supplied public key AND that
+     *  key matches the one the acta itself declares (a mismatch is reported, not silently ignored). */
+    public record Outcome(List<Verdict> recomputedVerdicts, boolean hashIntegrityOk, String hashIntegrityDetail,
+                          boolean signatureOk, String signatureDetail, boolean overallPass) {
+    }
+
+    private ActaOfflineVerifier() {
+    }
+
+    /** Single-acta form: only self-consistency of THIS record can be checked (see the chain-continuity
+     *  note in {@link #verify(ActaRecord, byte[], ActaRecord)}). Prefer that overload when the previous
+     *  acta is available. */
+    public static Outcome verify(ActaRecord record, byte[] publicKeyX509OrNull) {
+        return verify(record, publicKeyX509OrNull, null);
+    }
+
+    /**
+     * @param previousActaOrNull the acta this one is claimed to follow, if available. FIXED 2026-09-15
+     *        (adversarial review, defect CC-6): without a genuine second source, a single-acta check can
+     *        only compare {@code record.previousHash()} to ITSELF — a tautology that can never fail, so a
+     *        record built on a FORGED previousHash but internally re-sealed consistently around that
+     *        forgery would wrongly pass. When {@code previousActaOrNull} is supplied, the expected
+     *        previous hash comes from an INDEPENDENT source ({@code previousActaOrNull.hash()}), so a
+     *        genuinely tampered/forged previous-hash pointer now fails as
+     *        {@code CHAIN_PREVIOUS_HASH_MISMATCH}. When it is {@code null} (the caller has only one acta
+     *        file), this degrades honestly to self-consistency only — real chain LINKAGE is unverified in
+     *        that case (server-side, {@code ChainAuditor.audit()} still catches it by walking the whole
+     *        stored log).
+     */
+    public static Outcome verify(ActaRecord record, byte[] publicKeyX509OrNull, ActaRecord previousActaOrNull) {
+        String facts = ActaCanonical.canonicalFacts(record.actaId(), record.notaryTimestamp(), record.railTimestampOrNull(),
+                record.mandateSnapshot(), record.event(), record.railConfirmationOrNull(), record.approvalOrNull(),
+                record.cumulativeDayTotalMinorIncludingThis(), record.ledgerEffect(), record.maxTimestampSkewSeconds());
+        String recomputedCoreHash = ActaCanonical.coreHash(facts);
+
+        MandateSnapshot mandateOrNull = "UNKNOWN".equals(record.mandateSnapshot().mandateId()) ? null : record.mandateSnapshot();
+
+        Verdict moneyConservation = InvariantVerifier.moneyConservation(
+                record.ledgerEffect().debitTotalMinor(), record.ledgerEffect().creditTotalMinor());
+        Verdict noOverdraft = InvariantVerifier.noOverdraft(
+                record.ledgerEffect().debitPostBalanceMinor(), record.ledgerEffect().creditPostBalanceMinor());
+        Verdict mandateRespected = InvariantVerifier.mandateRespected(
+                mandateOrNull, record.event(), record.cumulativeDayTotalMinorIncludingThis(),
+                record.notaryTimestamp(), record.maxTimestampSkewSeconds());
+        Verdict approvalValid = InvariantVerifier.approvalPresentWhenRequired(
+                record.mandateSnapshot(), record.event(), record.approvalOrNull());
+        Verdict railMatch = InvariantVerifier.railMatch(record.event(), record.railConfirmationOrNull());
+
+        // Reconstruct the SAME placeholder chain-continuity verdict ActaBuilder used at CREATION time
+        // (declaredHashOrNull == null: at creation there is no prior hash of THIS record to compare
+        // against). That placeholder value is what is baked into the originally-sealed hash, so we need
+        // it, unchanged, to recompute a comparable sealed hash below. It is never shown to the caller.
+        Verdict placeholderChainAtCreation = InvariantVerifier.chainContinuity(
+                record.previousHash(), record.previousHash(), null, null);
+        String canonicalVerdictsAsOriginallySealed = ActaCanonical.canonicalVerdicts(List.of(
+                moneyConservation, noOverdraft, mandateRespected, approvalValid, railMatch, placeholderChainAtCreation));
+        String recomputedSealedHash = ActaCanonical.sealedHash(record.previousHash(), recomputedCoreHash, canonicalVerdictsAsOriginallySealed);
+
+        // The REAL chain-continuity check: (a) does the record's own declared hash match what its own
+        // content recomputes to (catches content/verdict tampering, always meaningful), and (b) — ONLY
+        // when a real previous acta was supplied — does the declared previousHash match that PRIOR
+        // record's ACTUAL hash (catches a forged/rewritten previousHash pointer; CC-6 fix). Without a
+        // previous acta, expectedPreviousHash falls back to the record's own declared value, which is
+        // HONEST self-consistency only, never claimed as full chain linkage (see hashIntegrityDetail).
+        // For the very FIRST record of a chain (chainSeq == 1) the genesis hash is a fixed, independent
+        // constant -- not self-referential -- so this specific case is fully, non-tautologically
+        // verifiable even with no previous acta at hand.
+        String expectedPreviousHash;
+        if (previousActaOrNull != null) {
+            expectedPreviousHash = previousActaOrNull.hash();
+        } else if (record.chainSeq() == 1) {
+            expectedPreviousHash = ActaCanonical.GENESIS_HASH;
+        } else {
+            expectedPreviousHash = record.previousHash();
+        }
+        Verdict chainContinuity = InvariantVerifier.chainContinuity(
+                expectedPreviousHash, record.previousHash(), record.hash(), recomputedSealedHash);
+
+        List<Verdict> displayedVerdicts = List.of(
+                moneyConservation, noOverdraft, mandateRespected, approvalValid, railMatch, chainContinuity);
+
+        boolean coreHashOk = recomputedCoreHash.equals(record.coreHash());
+        boolean hashIntegrityOk = coreHashOk && chainContinuity.pass();
+        boolean chainLinkageIndependentlyVerified = previousActaOrNull != null || record.chainSeq() == 1;
+        String hashIntegrityDetail;
+        if (!coreHashOk) {
+            hashIntegrityDetail = "CORE_HASH_MISMATCH: declared " + record.coreHash() + " recomputed " + recomputedCoreHash;
+        } else if (!chainLinkageIndependentlyVerified) {
+            hashIntegrityDetail = "core hash recomputes: " + recomputedCoreHash + "; sealed hash recomputes: "
+                    + chainContinuity.pass() + " (NO previous acta supplied -- chain LINKAGE to a real prior "
+                    + "record was NOT verified, only this record's own internal self-consistency)";
+        } else {
+            String against = previousActaOrNull != null ? "the supplied previous acta's actual hash" : "the fixed genesis hash";
+            hashIntegrityDetail = "core hash recomputes: " + recomputedCoreHash + "; sealed hash recomputes: "
+                    + chainContinuity.pass() + "; previousHash verified against " + against;
+        }
+
+        boolean signatureOk;
+        String signatureDetail;
+        if (publicKeyX509OrNull == null) {
+            signatureOk = false;
+            signatureDetail = "no public key file supplied";
+        } else {
+            byte[] signatureBytes = Base64.getDecoder().decode(record.signatureBase64());
+            boolean cryptoOk = BcMlDsaSigner.verifyStatic(ActaCanonical.signatureMessage(record.hash()),
+                    signatureBytes, publicKeyX509OrNull);
+            String declaredKey = record.notaryPublicKeyBase64();
+            String suppliedKey = Base64.getEncoder().encodeToString(publicKeyX509OrNull);
+            boolean keyMatchesDeclared = declaredKey.equals(suppliedKey);
+            if (!cryptoOk) {
+                signatureOk = false;
+                signatureDetail = "SIGNATURE_INVALID: does not verify under the supplied public key";
+            } else if (!keyMatchesDeclared) {
+                signatureOk = false;
+                signatureDetail = "PUBLIC_KEY_MISMATCH: signature verifies, but the acta's embedded public "
+                        + "key differs from the supplied key file (do not trust the embedded key alone)";
+            } else {
+                signatureOk = true;
+                signatureDetail = "signature verifies under the supplied public key";
+            }
+        }
+
+        boolean overallPass = hashIntegrityOk && signatureOk && displayedVerdicts.stream().allMatch(Verdict::pass);
+        return new Outcome(displayedVerdicts, hashIntegrityOk, hashIntegrityDetail, signatureOk, signatureDetail, overallPass);
+    }
+}

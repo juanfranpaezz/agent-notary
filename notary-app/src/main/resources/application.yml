@@ -1,0 +1,17 @@
+spring:
+  application:
+    name: agent-notary
+
+server:
+  port: 8089
+
+agent-notary:
+  # Largest allowed |occurredAt - receivedAt| before an action fails MANDATE_RESPECTED with
+  # TIMESTAMP_SKEW (ISO-8601 duration; MR-2 fix, adversarial review 2026-09-15). Witness mode
+  # (ACTA-SPEC-v0.md section 6) expects events "after the fact", so this is deliberately generous
+  # rather than tight -- it defends against gross backdating/clock manipulation, not normal latency.
+  max-timestamp-skew: PT24H
+
+logging:
+  level:
+    com.agentnotary: INFO
