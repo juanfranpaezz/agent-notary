@@ -26,8 +26,13 @@ public record ActionEventRequest(
      * whatever the top-level {@link ActionEventRequest} fields say — {@code ActaStore} compares the two,
      * so an approval genuinely obtained for a different action fails {@code APPROVAL_MISMATCH} instead
      * of being silently trusted just because it is PRESENT.
+     *
+     * <p>HARDENED 2026-09-17 (independent verification, defect AV-2): an approval must now also carry a
+     * non-blank, SINGLE-USE {@code approvalId}. The notary refuses a second action that presents an
+     * approval id it has already witnessed ({@code APPROVAL_REPLAYED}); beta-1 let one approval object
+     * authorise five separate 1,000,000 payments.
      */
-    public record HumanApprovalRequest(String approverId, Instant approvedAt, Instant validUntil,
+    public record HumanApprovalRequest(String approvalId, String approverId, Instant approvedAt, Instant validUntil,
                                        String mandateId, int mandateVersion, String counterpartyId,
                                        long amountMinor, String currency) {
     }

@@ -22,6 +22,17 @@ import java.util.concurrent.atomic.AtomicLong;
  * would keep passing {@code MANDATE_RESPECTED} indefinitely after being superseded. This means a
  * version's {@code validUntil} field is the ONE field {@code amend} may rewrite on the prior version;
  * every other field of a version is immutable once registered.
+ *
+ * <p><b>HARDENED 2026-09-17 (independent verification, finding B).</b> MR-3 was reported closed and was
+ * not. Closing the old version AT the amendment instant left two exploitable edges, both measured on
+ * beta-1: an action stamped exactly at the amendment instant passed (the comparison was strict
+ * {@code isAfter}), and - because {@code Instant.now()} has about 1 ms effective granularity on this
+ * machine, so an amend and an ingest inside one tick carry the IDENTICAL instant - a same-tick race
+ * passed 5 out of 5 runs under the superseded version. The prior version is therefore now closed at
+ * {@code amendedAt.minusNanos(1)}, and {@code InvariantVerifier.mandateRespected} compares with
+ * {@code !isBefore} (exclusive upper edge). The third and largest edge - a client simply BACKDATING
+ * {@code occurredAt} by an hour - is closed in {@code InvariantVerifier} by evaluating the window
+ * against the notary's own {@code receivedAt} instead.
  */
 public final class MandateRegistry {
 
@@ -50,7 +61,12 @@ public final class MandateRegistry {
         int previousIndex = versions.size() - 1;
         Mandate previous = versions.get(previousIndex);
         Instant amendedAt = Instant.now();
-        Instant closedValidUntil = amendedAt.isBefore(previous.validUntil()) ? amendedAt : previous.validUntil();
+        // MR-3, second pass: close the superseded version one nanosecond BEFORE the amendment instant,
+        // so an action landing in the SAME clock tick as the amendment (identical Instant on a ~1 ms
+        // granularity clock) is already outside the old version's window. Still only ever TIGHTENS: if
+        // the old version's own validUntil was already earlier, it is left exactly as it was.
+        Instant closeAt = amendedAt.minusNanos(1);
+        Instant closedValidUntil = closeAt.isBefore(previous.validUntil()) ? closeAt : previous.validUntil();
         Mandate closedPrevious = new Mandate(previous.mandateId(), previous.version(), previous.previousVersion(),
                 previous.principalId(), previous.agentId(), previous.validFrom(), closedValidUntil,
                 previous.perTransactionMaxMinor(), previous.perDayMaxMinor(), previous.allowedCurrencies(),

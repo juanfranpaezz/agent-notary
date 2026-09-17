@@ -258,7 +258,7 @@ class InvariantVerifierTest {
         MandateSnapshot mandate = TestFixtures.mandate(10_000L, 25_000L, Set.of("USD"), Set.of(), Set.of(),
                 5_000L, MANDATE_FROM, MANDATE_UNTIL);
         ActionEventCore event = TestFixtures.event("vendor-a", 5_000L, "USD", NOW);
-        HumanApproval approval = new HumanApproval("approver-1", NOW.minusSeconds(60), null,
+        HumanApproval approval = new HumanApproval("approval-fixture-1", "approver-1", NOW.minusSeconds(60), null,
                 mandate.mandateId(), mandate.version(), "vendor-a", 5_000L, "USD");
         Verdict v = InvariantVerifier.approvalPresentWhenRequired(mandate, event, approval);
         assertTrue(v.pass(), v.detail());
@@ -277,7 +277,7 @@ class InvariantVerifierTest {
         MandateSnapshot mandate = TestFixtures.mandate(10_000L, 25_000L, Set.of("USD"), Set.of(), Set.of(),
                 5_000L, MANDATE_FROM, MANDATE_UNTIL);
         // The approval was genuinely given for a SMALL, harmless payment to "vendor-a".
-        HumanApproval approvalForADifferentAction = new HumanApproval("approver-1", NOW.minusSeconds(60), null,
+        HumanApproval approvalForADifferentAction = new HumanApproval("approval-fixture-1", "approver-1", NOW.minusSeconds(60), null,
                 mandate.mandateId(), mandate.version(), "vendor-a", 50L, "USD");
         // But it is attached here to a LARGE payment to a DIFFERENT counterparty.
         ActionEventCore actualEvent = TestFixtures.event("vendor-EVIL", 9_000L, "USD", NOW);
@@ -293,7 +293,7 @@ class InvariantVerifierTest {
         MandateSnapshot mandate = TestFixtures.mandate(10_000L, 25_000L, Set.of("USD"), Set.of(), Set.of(),
                 5_000L, MANDATE_FROM, MANDATE_UNTIL);
         ActionEventCore event = TestFixtures.event("vendor-a", 5_000L, "USD", NOW);
-        HumanApproval approvalForOldVersion = new HumanApproval("approver-1", NOW.minusSeconds(60), null,
+        HumanApproval approvalForOldVersion = new HumanApproval("approval-fixture-1", "approver-1", NOW.minusSeconds(60), null,
                 mandate.mandateId(), mandate.version() + 1, "vendor-a", 5_000L, "USD");
         Verdict v = InvariantVerifier.approvalPresentWhenRequired(mandate, event, approvalForOldVersion);
         assertFalse(v.pass());
@@ -305,7 +305,7 @@ class InvariantVerifierTest {
         MandateSnapshot mandate = TestFixtures.mandate(10_000L, 25_000L, Set.of("USD"), Set.of(), Set.of(),
                 5_000L, MANDATE_FROM, MANDATE_UNTIL);
         ActionEventCore event = TestFixtures.event("vendor-a", 5_000L, "USD", NOW);
-        HumanApproval approvalForEur = new HumanApproval("approver-1", NOW.minusSeconds(60), null,
+        HumanApproval approvalForEur = new HumanApproval("approval-fixture-1", "approver-1", NOW.minusSeconds(60), null,
                 mandate.mandateId(), mandate.version(), "vendor-a", 5_000L, "EUR");
         Verdict v = InvariantVerifier.approvalPresentWhenRequired(mandate, event, approvalForEur);
         assertFalse(v.pass());
@@ -317,7 +317,7 @@ class InvariantVerifierTest {
         MandateSnapshot mandate = TestFixtures.mandate(10_000L, 25_000L, Set.of("USD"), Set.of(), Set.of(),
                 5_000L, MANDATE_FROM, MANDATE_UNTIL);
         ActionEventCore event = TestFixtures.event("vendor-a", 5_000L, "USD", NOW);
-        HumanApproval approval = new HumanApproval("approver-1", NOW.minusSeconds(120), NOW.minusSeconds(60),
+        HumanApproval approval = new HumanApproval("approval-fixture-1", "approver-1", NOW.minusSeconds(120), NOW.minusSeconds(60),
                 mandate.mandateId(), mandate.version(), "vendor-a", 5_000L, "USD");
         Verdict v = InvariantVerifier.approvalPresentWhenRequired(mandate, event, approval);
         assertFalse(v.pass());
@@ -329,7 +329,7 @@ class InvariantVerifierTest {
         MandateSnapshot mandate = TestFixtures.mandate(10_000L, 25_000L, Set.of("USD"), Set.of(), Set.of(),
                 5_000L, MANDATE_FROM, MANDATE_UNTIL);
         ActionEventCore event = TestFixtures.event("vendor-a", 5_000L, "USD", NOW);
-        HumanApproval approval = new HumanApproval("approver-1", NOW.plusSeconds(60), null,
+        HumanApproval approval = new HumanApproval("approval-fixture-1", "approver-1", NOW.plusSeconds(60), null,
                 mandate.mandateId(), mandate.version(), "vendor-a", 5_000L, "USD");
         Verdict v = InvariantVerifier.approvalPresentWhenRequired(mandate, event, approval);
         assertFalse(v.pass());

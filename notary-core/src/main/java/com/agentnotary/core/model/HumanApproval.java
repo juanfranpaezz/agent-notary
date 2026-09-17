@@ -12,10 +12,19 @@ import java.time.Instant;
  * approval genuinely obtained for one action could be reused verbatim to authorize a completely
  * different one (different counterparty, larger amount) and would wrongly pass.
  *
+ * <p>HARDENED 2026-09-17 (independent verification 2026-09-17, defect AV-2): an approval now also
+ * carries a mandatory, SINGLE-USE {@code approvalId}. Binding an approval to an action (AV-1) does NOT
+ * stop the SAME approval being attached to a SECOND, byte-identical action - measured on beta-1, one
+ * approval object authorised five separate 1,000,000 payments. The notary records which approval ids it
+ * has already witnessed and refuses a second use ({@code APPROVAL_REPLAYED}); a blank id is refused
+ * outright ({@code APPROVAL_ID_MISSING}), because an unidentified approval cannot be tracked as spent.
+ *
  * <p>Beta-1 limit (unchanged): this checks the DECLARED binding fields and the validity window; it
- * does not verify a cryptographic signature from the approver — there isn't one yet.
+ * does not verify a cryptographic signature from the approver - there isn't one yet. A single-use id
+ * therefore stops verbatim REPLAY, not FORGERY: whoever can mint an approval can mint a fresh id too.
  */
 public record HumanApproval(
+        String approvalId,
         String approverId,
         Instant approvedAt,
         Instant validUntil,

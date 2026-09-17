@@ -1,5 +1,6 @@
 package com.agentnotary.cli;
 
+import com.agentnotary.core.acta.ActaCanonical;
 import com.agentnotary.core.acta.ActaJson;
 import com.agentnotary.core.acta.ActaOfflineVerifier;
 import com.agentnotary.core.acta.ActaRecord;
@@ -9,6 +10,7 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Locale;
 
 /**
  * Offline acta verifier: {@code java -jar acta-verify.jar <acta.json> <notary-public-key.pem>
@@ -17,17 +19,36 @@ import java.nio.file.Path;
  * <p>No network access, no dependency on a running notary. Re-checks the hash, the chain link and the
  * signature, and re-runs the six invariants purely from the acta's own embedded data
  * (see {@link ActaOfflineVerifier} for how). Exit code 0 means every check passed; exit code 1 means at
- * least one failed (the specific failing rule is printed either way — this tool never just prints a
+ * least one failed (the specific failing rule is printed either way - this tool never just prints a
  * bare PASS/FAIL with no reason). Exit code 2 means the tool itself could not run (bad args, unreadable
- * files) — distinct from a verification FAIL.
+ * files) - distinct from a verification FAIL.
  *
  * <p>The optional third argument (added 2026-09-15, adversarial review defect CC-6) is the PRECEDING
  * acta in the chain. Without it, chain-continuity can only be checked as self-consistency (does this
- * record's own hash recompute from its own content) — a forged {@code previousHash}, re-sealed
+ * record's own hash recompute from its own content) - a forged {@code previousHash}, re-sealed
  * consistently around the forgery, would NOT be caught. With it, {@code CHAIN_CONTINUITY} verifies the
  * declared {@code previousHash} against the supplied acta's ACTUAL hash, so a forged link fails.
+ *
+ * <p><b>TRUST ANCHOR, added 2026-09-17 (independent verification, defect CC-3).</b> A self-consistent
+ * chain signed by an ATTACKER-generated key and verified with that same attacker key printed a bare
+ * {@code OVERALL: PASS} with no warning: mathematically correct, commercially misleading, because a
+ * signature proves integrity against whatever key you hand it, never the IDENTITY of the signer. The
+ * tool now always prints a {@code TRUST_ANCHOR} line with the SHA-256 fingerprint of the key it was
+ * given, and:
+ * <ul>
+ *   <li>no pin configured -> {@code WARNING}, and the OVERALL line is QUALIFIED, never bare. Exit code
+ *       is unchanged (0), because an unpinned key is a deployment gap, not a broken acta.</li>
+ *   <li>a pin configured and matching -> {@code PASS}, clean OVERALL line.</li>
+ *   <li>a pin configured and NOT matching -> {@code FAIL}, {@code OVERALL: FAIL}, exit code 1.</li>
+ * </ul>
+ * The pin is the expected SHA-256 hex of the X.509-encoded public key, read from the environment
+ * variable {@code AGENT_NOTARY_TRUSTED_KEY_SHA256} or the JVM system property of the same name (the
+ * same env-or-property idiom {@code NotaryKeyManager} already uses, so a test or a {@code java -D...}
+ * invocation can set it without OS-level env mutation).
  */
 public final class ActaVerifyCli {
+
+    public static final String TRUSTED_KEY_VAR = "AGENT_NOTARY_TRUSTED_KEY_SHA256";
 
     private ActaVerifyCli() {
     }
@@ -77,19 +98,78 @@ public final class ActaVerifyCli {
         }
 
         ActaOfflineVerifier.Outcome outcome = ActaOfflineVerifier.verify(acta, publicKeyX509, previousActaOrNull);
+        TrustAnchor anchor = evaluateTrustAnchor(publicKeyX509);
 
         out.println("Acta " + acta.actaId() + " (chain seq " + acta.chainSeq()
-                + ", evidence grade " + acta.evidenceGrade() + ")");
+                + ", evidence grade " + acta.evidenceGrade()
+                + ", format " + describeFormat(acta) + ")");
         out.println();
+        out.println(padLabel("TRUST_ANCHOR") + anchor.label() + "  " + anchor.detail());
         out.println(padLabel("HASH_INTEGRITY") + verdictLabel(outcome.hashIntegrityOk()) + "  " + outcome.hashIntegrityDetail());
         out.println(padLabel("SIGNATURE") + verdictLabel(outcome.signatureOk()) + "  " + outcome.signatureDetail());
         for (Verdict v : outcome.recomputedVerdicts()) {
             out.println(padLabel(v.rule()) + verdictLabel(v.pass()) + "  " + v.detail());
         }
         out.println();
-        out.println("OVERALL: " + verdictLabel(outcome.overallPass()));
 
-        return outcome.overallPass() ? 0 : 1;
+        boolean overallPass = outcome.overallPass() && !anchor.pinMismatch();
+        if (!overallPass) {
+            out.println("OVERALL: FAIL");
+        } else if (anchor.pinned()) {
+            out.println("OVERALL: PASS");
+        } else {
+            // Never a BARE "OVERALL: PASS" when the signing key is not pinned (defect CC-3).
+            out.println("OVERALL: PASS -- BUT THE SIGNING KEY IS NOT PINNED: this proves the acta is "
+                    + "intact and signed by the holder of the supplied key, NOT that the key belongs to "
+                    + "the notary you think it does. Pin it with " + TRUSTED_KEY_VAR + "=" + anchor.fingerprint());
+        }
+        return overallPass ? 0 : 1;
+    }
+
+    private record TrustAnchor(boolean pinned, boolean pinMismatch, String fingerprint, String label, String detail) {
+    }
+
+    private static TrustAnchor evaluateTrustAnchor(byte[] publicKeyX509) {
+        String fingerprint = sha256HexOfKey(publicKeyX509);
+        String expected = System.getenv(TRUSTED_KEY_VAR);
+        if (expected == null) {
+            expected = System.getProperty(TRUSTED_KEY_VAR);
+        }
+        if (expected == null || expected.isBlank()) {
+            return new TrustAnchor(false, false, fingerprint, "WARNING",
+                    "the supplied key is NOT pinned. A self-signed chain produced by anyone verifies "
+                            + "against their own key. Supplied key SHA-256: " + fingerprint
+                            + " (set " + TRUSTED_KEY_VAR + " to the fingerprint you trust)");
+        }
+        String normalizedExpected = expected.trim().toLowerCase(Locale.ROOT);
+        if (!normalizedExpected.equals(fingerprint)) {
+            return new TrustAnchor(true, true, fingerprint, "FAIL",
+                    "TRUST_ANCHOR_MISMATCH: pinned fingerprint " + normalizedExpected
+                            + " but the supplied key is " + fingerprint);
+        }
+        return new TrustAnchor(true, false, fingerprint, "PASS",
+                "supplied key matches the pinned fingerprint " + fingerprint);
+    }
+
+    private static String sha256HexOfKey(byte[] publicKeyX509) {
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(publicKeyX509);
+            StringBuilder sb = new StringBuilder(64);
+            for (byte b : digest) {
+                sb.append(Character.forDigit((b >> 4) & 0xF, 16)).append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 not available", e);
+        }
+    }
+
+    private static String describeFormat(ActaRecord acta) {
+        String declared = acta.actaFormatVersion();
+        if (declared == null || declared.isBlank()) {
+            return "UNVERSIONED/pre-" + ActaCanonical.ACTA_FORMAT_VERSION;
+        }
+        return declared;
     }
 
     private static String padLabel(String label) {

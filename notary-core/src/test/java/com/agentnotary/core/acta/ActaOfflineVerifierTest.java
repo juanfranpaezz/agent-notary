@@ -54,7 +54,8 @@ class ActaOfflineVerifierTest {
                 acta.mandateSnapshot(), tamperedEvent, acta.railConfirmationOrNull(), acta.approvalOrNull(),
                 acta.cumulativeDayTotalMinorIncludingThis(), acta.ledgerEffect(), acta.maxTimestampSkewSeconds(),
                 acta.verdicts(), acta.previousHash(), acta.coreHash(), acta.hash(), acta.signatureAlgorithm(),
-                acta.signatureBase64(), acta.notaryPublicKeyBase64(), acta.evidenceGrade(), acta.chainSeq());
+                acta.signatureBase64(), acta.notaryPublicKeyBase64(), acta.evidenceGrade(), acta.chainSeq(),
+                acta.actaFormatVersion(), acta.approvalFirstUse(), acta.railTransactionFirstUse());
 
         ActaOfflineVerifier.Outcome outcome = ActaOfflineVerifier.verify(tampered, keyPair.getPublic().getEncoded());
 

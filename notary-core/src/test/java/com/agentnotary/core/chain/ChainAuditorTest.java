@@ -69,7 +69,8 @@ class ChainAuditorTest {
                 a2.verdicts(),
                 "forged-previous-hash-0000000000000000000000000000000000000000000000000000000000",
                 a2.coreHash(), a2.hash(), a2.signatureAlgorithm(), a2.signatureBase64(),
-                a2.notaryPublicKeyBase64(), a2.evidenceGrade(), a2.chainSeq());
+                a2.notaryPublicKeyBase64(), a2.evidenceGrade(), a2.chainSeq(),
+                a2.actaFormatVersion(), a2.approvalFirstUse(), a2.railTransactionFirstUse());
 
         ChainAuditor.AuditResult result = ChainAuditor.audit(List.of(a1, tamperedA2, a3));
 

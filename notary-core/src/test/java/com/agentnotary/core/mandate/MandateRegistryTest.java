@@ -58,8 +58,14 @@ class MandateRegistryTest {
         assertEquals(v1.validFrom(), reloadedV1.validFrom());
         assertTrue(!reloadedV1.validUntil().isAfter(v1.validUntil()),
                 "v1's validUntil must be TIGHTENED (never loosened) by amendment");
-        assertTrue(!reloadedV1.validUntil().isBefore(beforeAmend),
-                "v1's new validUntil must be at/after the amendment instant, not arbitrarily in the past");
+        // MECHANICAL ADJUSTMENT 2026-09-17, deliberately NOT a weakening: amend() now closes the prior
+        // version ONE NANOSECOND before the amendment instant (MR-3 second pass, so an ingest landing in
+        // the SAME clock tick as the amendment is already outside the old window). The tolerance here
+        // therefore widens by exactly that 1 ns and by nothing else; the assertion still forbids any
+        // arbitrary backdating of v1's validUntil.
+        assertTrue(!reloadedV1.validUntil().isBefore(beforeAmend.minusNanos(1)),
+                "v1's new validUntil must be at the amendment instant (minus the deliberate 1ns), "
+                        + "not arbitrarily in the past");
         assertEquals(v2, registry.latest(v1.mandateId()).orElseThrow());
     }
 

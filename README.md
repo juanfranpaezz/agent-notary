@@ -50,9 +50,17 @@ handoff, and as a comment on the now-green test):
 - **OD-1 / OD-2 — overdraft leg-flip.** `NO_OVERDRAFT` now checks BOTH ledger legs (not just the debit
   side), and `MANDATE_RESPECTED` rejects a non-positive `amountMinor` as `INVALID_AMOUNT` before it ever
   reaches the ledger — closing the negative-amount trick that flips which leg actually loses money.
-- **MR-3 — open-ended superseded mandate.** `MandateRegistry.amend()` now CLOSES the version it
-  supersedes (tightens its `validUntil` to the amendment instant, never loosening it); an action against
-  a superseded version after that instant fails `MANDATE_EXPIRED`.
+- **MR-3 — open-ended superseded mandate.** `MandateRegistry.amend()` CLOSES the version it supersedes
+  (tightens its `validUntil` to just before the amendment instant, never loosening it).
+  **This fix was INCOMPLETE as shipped on 2026-09-15, and the independent verification of 2026-09-17
+  measured it still exploitable**: closing the old version only helped if the instant being compared was
+  trustworthy, and it was not — `occurredAt` is supplied by the client and was bounded only by the
+  `TIMESTAMP_SKEW` guard, so **an action citing a superseded version and stamped anywhere inside that
+  backdating window (default 24 h) still passed**, carrying the old version's looser limits. Two smaller
+  edges failed too: an action stamped exactly at the amendment instant (the comparison was strict), and a
+  same-clock-tick race (`Instant.now()` has about 1 ms effective granularity on the build machine, so an
+  amend and an ingest inside one tick carry the identical instant). All three are closed in the
+  2026-09-17 pass below.
 - **CC-6 — tautological chain check.** A single acta's embedded `CHAIN_CONTINUITY` verdict, checked
   alone, cannot tell a genuine link from a forged-but-self-consistently-resealed one (comparing a value
   to itself). `ActaOfflineVerifier` and the CLI now accept the ACTUAL previous acta as an optional
@@ -66,6 +74,57 @@ handoff, and as a comment on the now-green test):
   `occurredAt` too far from `receivedAt` as `TIMESTAMP_SKEW` (configurable, default 24h via
   `agent-notary.max-timestamp-skew` — see `application.yml`). The day boundary is UTC (an `Instant` has
   no timezone; truncating to `ChronoUnit.DAYS` floors to UTC midnight by construction).
+
+## Fixes from the 2026-09-17 independent verification
+
+A fresh-context adversarial verification ran 32 cases against the real ingest path and the real packaged
+CLI. It caught 11 and **missed 21**, including three tampered, signed acta files the shipped
+`acta-verify.jar` reported as `OVERALL: PASS` with exit code 0. This build closes the following. Each has
+a permanent regression test that was RED at commit `bc953dd` and is GREEN now.
+
+- **Three displayed fields were OUTSIDE the signature.** `evidenceGrade`, `chainSeq` and
+  `signatureAlgorithm` were not hashed, so editing them on a signed file on disk changed nothing the
+  verifier looked at. They are now inside the signed canonical facts (`ActaCanonical.SignedAttributes`).
+- **The acta format is now VERSIONED (`agent-notary-acta/v2`).** Because the signed byte string changed,
+  an acta produced by the earlier build cannot be re-hashed by this one — and is **refused by name**
+  (`ACTA_FORMAT_UNSUPPORTED`) rather than silently re-hashed under today's rules. A pre-2026-09-17 acta
+  carries no `actaFormatVersion` field, which is exactly how it is recognised. The signature domain
+  string moved to `agent-notary:acta:v2:` in lockstep. **Old actas must be re-notarized; there is no
+  migration path and deliberately so.**
+- **MR-3 (superseded mandate), properly closed.** The mandate validity window is now evaluated at the
+  notary's own `receivedAt`, never the client-supplied `occurredAt`, so backdating inside the skew window
+  no longer resurrects a superseded version. The prior version is closed one nanosecond before the
+  amendment instant and the comparison is exclusive, which also closes the exact-instant and
+  same-clock-tick races.
+- **MONEY_CONSERVATION was decorative and now has teeth.** Both sides were derived from the same posting,
+  so they were equal by construction and the check could never fail (measured `[true × 7]` over seven
+  hostile amounts). It is now bound to the action: the amount that moved must equal the amount the acta
+  DECLARES, so an acta declaring 100 while moving 100,000,000 fails `LEDGER_EFFECT_NOT_BOUND_TO_ACTION`.
+- **The stored CHAIN_CONTINUITY verdict was tautological** — a value compared to itself, `[true,true,true]`
+  over three consecutive actas — so the portable receipt carried a check that had never been performed. It
+  is now an explicit `UNVERIFIED_AT_CREATION` marker naming where the real check lives.
+- **Approvals are single-use.** One approval object authorised five separate 1,000,000 payments. An
+  approval now needs a non-blank `approvalId` and a non-blank `approverId`, and a second use fails
+  `APPROVAL_REPLAYED`.
+- **One rail transaction settles one action.** A byte-identical action submitted twice debited the
+  principal twice, and two unrelated actas could cite the same `railTransactionId`. A second use now fails
+  `RAIL_TRANSACTION_REPLAYED`; a blank rail id fails `RAIL_TRANSACTION_ID_MISSING`.
+- **Identifier normalisation.** `Scammer-X` and `" scammer-x"` walked past a `scammer-x` deny list, and one
+  principal spelled two ways got two independent shadow balances. Counterparty comparisons and the
+  principal's ledger account key now go through one shared normaliser (trim + casefold).
+- **The per-day cadence bucket is keyed by (principal, mandate, currency).** It used to be keyed by
+  principal alone, which summed USD and JPY minor units into one number and let a client raise its own cap
+  by citing a looser mandate. The per-day accumulator also wrapped negative on overflow (a declared day
+  total of −9,223,372,036,854,675,819 passed every cap); it now saturates.
+- **`ChainAuditor.audit` no longer trusts the record's own `coreHash`.** It recomputes the facts, and it
+  verifies the signature when a key is supplied (`GET /api/actas/audit-chain` supplies the notary's own).
+  A stored record whose facts were rewritten while its declared `coreHash` was left alone used to audit as
+  `intact=true`.
+- **The CLI never prints a bare `OVERALL: PASS` for an unpinned key.** A self-consistent chain signed by an
+  attacker's own key and verified with that key printed a clean PASS. The CLI now always prints a
+  `TRUST_ANCHOR` line with the SHA-256 fingerprint of the key it was handed; with no pin configured the
+  OVERALL line is qualified, and with `AGENT_NOTARY_TRUSTED_KEY_SHA256` set to a DIFFERENT fingerprint the
+  run FAILs with exit code 1.
 
 ## Modules
 
@@ -116,8 +175,15 @@ Every acta carries an `evidenceGrade`, honestly reflecting what backs it — nev
 - **DECLARED** — the agent's own account of the action, with no independent confirmation from the
   rail that moved the money. This is what beta-1 produces for every action that omits a
   `railConfirmation`.
-- **ATTESTED** — a rail confirmation was supplied and matches the intent (invariant 5, `RAIL_MATCH`).
-  This is what beta-1 produces when a `railConfirmation` is supplied and it agrees with the action.
+- **ATTESTED** — a rail confirmation was supplied, it names a non-blank rail transaction id, that rail
+  transaction has not already settled another acta, and it matches the intent — i.e. **invariant 5
+  (`RAIL_MATCH`) actually PASSED**. The grade is derived from that verdict, not from the mere presence of
+  a `railConfirmation` object.
+  *(Correction, 2026-09-17: until this build the README said "supplied and matches the intent" while the
+  code stamped ATTESTED on mere presence. The independent verification measured both consequences: a
+  confirmation with `railTransactionId = ""` was graded ATTESTED, and a confirmation that outright
+  CONTRADICTED the intent was graded ATTESTED while `RAIL_MATCH` printed FAIL on the same acta. The code
+  now does what this line says.)*
 - **SIGNED** — the rail's own confirmation is itself cryptographically verified (the rail signed its
   confirmation, and the notary checked that signature). **Beta-1 never emits this grade** — there is no
   rail-signature verification yet. Phase 1 (`DEV-PLAN-v0.md`) adds it per-rail as each integration's
@@ -152,10 +218,25 @@ including through the packaged `acta-verify.jar`.
   audit and the offline CLI) proves message integrity against a supplied public key, not who the
   signer is. Pinning/anchoring the notary's public key outside this system is a deployment decision,
   not something this beta does for you.
-- **Approval checking is presence + binding + window, not a cryptographic signature.** `APPROVAL_VALID`
-  checks that a human approval exists, is bound to THIS action (mandate id/version, counterparty,
-  amount, currency — AV-1 fix), was given before the action, and is inside its stated validity window.
-  It does NOT verify a cryptographic signature from the approver — there isn't one yet.
+- **Mandates are UNAUTHENTICATED: no principal signature, no notary countersignature.** `ACTA-SPEC-v0.md`
+  section 2 says a mandate is "signed by the principal (and countersigned by the notary on registration)".
+  **Neither exists in this build.** The `Mandate` record has no signature field at all (its full field
+  list is: mandateId, version, previousVersion, principalId, agentId, validFrom, validUntil,
+  perTransactionMaxMinor, perDayMaxMinor, allowedCurrencies, counterpartyAllowList, counterpartyDenyList,
+  approvalRequiredThresholdMinor, openingBalanceMinor, createdAt). Anyone who can reach
+  `POST /api/mandates` can register any mandate in any principal's name, and nothing later in the chain
+  can tell an authorised mandate from a fabricated one — every acta's guarantee is therefore conditional
+  on the mandate having been registered by someone you trust. There is no auth on the endpoint either
+  (see "No auth, no UI" below). Closing this needs a principal key and a registration countersignature;
+  it is Phase 1/2 work and is NOT in beta-1.
+- **Approval checking is presence + identity + binding + single-use + window, not a cryptographic
+  signature.** `APPROVAL_VALID` checks that a human approval exists, carries a non-blank `approvalId` and
+  a non-blank `approverId`, is bound to THIS action (mandate id/version, counterparty, amount, currency —
+  AV-1 fix), has not already been used for an earlier action (AV-2 fix, single-use), was given before the
+  action, and is inside its stated validity window. It does NOT verify a cryptographic signature from the
+  approver — there isn't one yet — and **a mandate carries no approver allow-list**, so ANY non-blank
+  approver id is accepted. The single-use id therefore stops verbatim REPLAY, not FORGERY: whoever can
+  mint an approval can mint a fresh id with it.
 - **Chain continuity, offline WITHOUT the previous acta, is self-consistency only.** A single acta file,
   verified offline with no access to its actual predecessor, can only prove its own hash recomputes
   correctly (tamper-evidence on its own content) — it CANNOT prove a genuine link to a real prior
@@ -172,7 +253,30 @@ including through the packaged `acta-verify.jar`.
 - **Approval, action-type and rail modelling are simplified.** Action types beyond `pay`/`refund` are
   recorded but not given distinct ledger semantics; there is no per-purpose limit even though the spec
   mentions "purposes allowed".
-- **No auth, no UI** — by design, this is a beta-1 backend only.
+- **Cadence is metered PER MANDATE, so there is no principal-level aggregate cap.** Since 2026-09-17 the
+  per-day bucket is keyed by (principal, mandate, currency), which is what stops a client raising its own
+  cap by citing a looser mandate. The direct consequence: **two mandates registered for the same
+  principal are metered independently**, so a principal holding a 100,000/day mandate and a 900,000/day
+  mandate can move 1,000,000 in a day without any single cap being exceeded. A cross-mandate aggregate
+  cap is not implemented and is not in beta-1 (this is case MR-7 of the 2026-09-17 verification, and it
+  is still open).
+- **`railTimestamp` is recorded but never checked against `occurredAt`.** A rail confirmation whose
+  timestamp sits 60 days away from the action it claims to settle still passes `RAIL_MATCH` — the
+  plausibility check does not exist (case RM-6, still open).
+- **Currency codes are compared exactly, so `usd` is not `USD`.** A legitimate integration sending a
+  lowercase currency code against a mandate allowing `USD` fails `CURRENCY_NOT_ALLOWED`. Safe direction,
+  but it is a false FAIL and will break real gateway payloads (case PASS-4, still open). Unlike
+  counterparty and principal identifiers, currency is NOT normalised.
+- **Idempotency needs a rail transaction id.** Duplicate-submission protection keys on
+  `railConfirmation.railTransactionId`. An action submitted with NO rail confirmation carries no rail
+  identity and is therefore NOT deduplicated — submitting it twice still produces two actas.
+- **An empty chain audits as intact.** `ChainAuditor.audit` returns `intact=true, checkedCount=0` for a
+  zero-record log, so "the chain is intact" is vacuously true for a wiped store (still open).
+- **Conservation is checked per RECORD, never per PERIOD.** `LedgerBook` exposes `allPostings()` but
+  nothing ever sums the book, so spec clause 4.1's "per period" conservation is not implemented.
+- **Timestamp monotonicity across the chain is never checked.**
+- **No auth, no UI** — by design, this is a beta-1 backend only. Combined with the unauthenticated
+  mandates above, this means beta-1 assumes a trusted network perimeter.
 
 ## Tests
 
