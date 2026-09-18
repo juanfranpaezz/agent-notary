@@ -2,7 +2,18 @@ package com.agentnotary.app.ingest;
 
 import java.time.Instant;
 
-/** The HTTP-facing shape of a submitted action event (ACTA-SPEC-v0.md section 3). Witness mode only. */
+/**
+ * The HTTP-facing shape of a submitted action event (ACTA-SPEC-v0.md section 3). Witness mode only.
+ *
+ * <p><b>{@code clientActionRef} added 2026-09-17 20:25</b> (SDK/MCP interface finding). It is the
+ * client's OWN idempotency key for this action. Without it, a retried {@code POST /api/actions} - the
+ * single most likely thing to happen to any HTTP client on a timeout - produced a SECOND acta and a
+ * SECOND debit, because the only idempotency key the notary had was the rail transaction id, which an
+ * action that has not settled yet does not have. With it, a repeat of the same
+ * (principal, {@code clientActionRef}) returns the ORIGINAL acta and performs no ledger effect and no
+ * day-bucket increment. It is optional, and it is inside the signed facts, because it is what decides
+ * whether two submissions are the same action.
+ */
 public record ActionEventRequest(
         String mandateId,
         int mandateVersion,
@@ -15,7 +26,18 @@ public record ActionEventRequest(
         Instant occurredAt,
         Instant railTimestamp,
         RailConfirmationRequest railConfirmation,
-        HumanApprovalRequest humanApproval) {
+        HumanApprovalRequest humanApproval,
+        String clientActionRef) {
+
+    /** Convenience constructor for the pre-{@code clientActionRef} shape (no idempotency key supplied),
+     *  so existing callers and fixtures keep compiling with their exact previous behaviour. */
+    public ActionEventRequest(String mandateId, int mandateVersion, String actionType, String counterpartyId,
+                              long amountMinor, String currency, String railReference, String agentIntentHash,
+                              Instant occurredAt, Instant railTimestamp,
+                              RailConfirmationRequest railConfirmation, HumanApprovalRequest humanApproval) {
+        this(mandateId, mandateVersion, actionType, counterpartyId, amountMinor, currency, railReference,
+                agentIntentHash, occurredAt, railTimestamp, railConfirmation, humanApproval, null);
+    }
 
     public record RailConfirmationRequest(String railTransactionId, long amountMinor, String currency, String counterpartyId) {
     }

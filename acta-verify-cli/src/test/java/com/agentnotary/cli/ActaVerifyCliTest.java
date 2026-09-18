@@ -110,7 +110,7 @@ class ActaVerifyCliTest {
         ActaRecord forgedActa2 = ActaBuilder.build("acta-2", NOW.plusSeconds(1), null, mandate,
                 new ActionEventCore("pay", "vendor-b", 4_000L, "USD", "rail-ref-1", "intent-hash-x", NOW.plusSeconds(1)),
                 null, null, 8_000L,
-                new LedgerEffect("principal:acme:USD", "counterparty:vendor-b:USD", 96_000L, 92_000L, 0L, 4_000L),
+                LedgerEffect.ofComposedIds("principal:acme:USD", "counterparty:vendor-b:USD", 96_000L, 92_000L, 0L, 4_000L),
                 InvariantVerifier.DEFAULT_MAX_TIMESTAMP_SKEW_SECONDS, "f".repeat(64), 2L, signer);
         Path acta2File = writeActa(dir, "acta2.json", forgedActa2);
 
@@ -153,7 +153,7 @@ class ActaVerifyCliTest {
         MandateSnapshot mandate = new MandateSnapshot("mandate-demo", 1, 10_000L, 25_000L, Set.of("USD"), Set.of(),
                 Set.of("blocked-vendor"), null, Instant.parse("2026-01-01T00:00:00Z"), Instant.parse("2027-01-01T00:00:00Z"));
         ActionEventCore event = new ActionEventCore("pay", counterparty, amountMinor, "USD", "rail-ref-1", "intent-hash-x", NOW);
-        LedgerEffect ledgerEffect = new LedgerEffect("principal:acme:USD", "counterparty:" + counterparty + ":USD",
+        LedgerEffect ledgerEffect = LedgerEffect.ofComposedIds("principal:acme:USD", "counterparty:" + counterparty + ":USD",
                 100_000L, 100_000L - amountMinor, 0L, amountMinor);
         return ActaBuilder.build("acta-cli-test", NOW, null, mandate, event, null, null, amountMinor, ledgerEffect,
                 InvariantVerifier.DEFAULT_MAX_TIMESTAMP_SKEW_SECONDS, ActaCanonical.GENESIS_HASH, 1L, signer);

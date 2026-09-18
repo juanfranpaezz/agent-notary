@@ -31,7 +31,35 @@ public final class ChainAuditor {
     public record LinkResult(long chainSeq, boolean intact, String detail) {
     }
 
-    public record AuditResult(boolean intact, long checkedCount, Long brokenAtSeq, List<LinkResult> links) {
+    /**
+     * The three outcomes an audit can have (open item O6, ranked item 17 of the 2026-09-17 verification).
+     *
+     * <p>Until this change there were only two, and a ZERO-RECORD log reported the SAME answer as a
+     * verified one: {@code intact=true, checkedCount=0}. "We audited the log and it is intact" is a true
+     * sentence about an empty log and a dangerous one to put in front of a partner, because it is the
+     * answer you also get when the log failed to load, when the wrong store was pointed at, or when every
+     * record was deleted. {@link #EMPTY} is now its own state and {@code intact} is {@code false} for it -
+     * an empty log is not evidence of anything.
+     */
+    public enum AuditState {
+        /** No records at all: nothing was verified. {@code intact} is {@code false}. */
+        EMPTY,
+        /** Every record recomputed, linked and (when a key was supplied) verified. */
+        INTACT,
+        /** A specific link failed; {@code brokenAtSeq} names it. */
+        BROKEN
+    }
+
+    /**
+     * @param intact {@code true} only in {@link AuditState#INTACT}. An {@link AuditState#EMPTY} log is
+     *        {@code false}, so an existing caller that reads this boolean gets the SAFE answer without
+     *        knowing the enum exists.
+     * @param expectedHeadSeq the chainSeq the log's head SHOULD carry if nothing was truncated, i.e. the
+     *        number of records audited. Published so a caller that knows the true head (from a daily head
+     *        publication) can compare - see the truncation note on {@link #audit(List, byte[])}.
+     */
+    public record AuditResult(AuditState state, boolean intact, long checkedCount, Long brokenAtSeq,
+                              Long expectedHeadSeq, List<LinkResult> links) {
     }
 
     private ChainAuditor() {
@@ -43,14 +71,47 @@ public final class ChainAuditor {
         return audit(recordsInSeqOrder, null);
     }
 
+    /**
+     * <b>HARDENED 2026-09-17 20:25 (open item O6, attack N11).</b> Two holes closed:
+     *
+     * <ul>
+     *   <li><b>Tail truncation was invisible.</b> Auditing a 3-record log with the LAST record dropped
+     *       returned {@code intact=true, checked=2} on the hardened beta-1 tree: nothing checked that
+     *       {@code chainSeq} ran 1, 2, 3 ... N without a gap, so silently deleting the NEWEST records -
+     *       the ones an attacker would most want gone - passed the audit. Each record's {@code chainSeq}
+     *       is now required to equal its 1-based position, so a gap, a repeat, a reorder or a missing
+     *       head fails as {@code CHAIN_SEQ_NOT_CONTIGUOUS}. <b>Residual, stated:</b> dropping the tail of
+     *       a log that nothing else has a head for is still invisible TO THIS FUNCTION - {@code 1..N-1}
+     *       is contiguous. Only a PUBLISHED head closes that, which is why {@link AuditResult} now
+     *       publishes {@code expectedHeadSeq} for a caller that holds one.</li>
+     *   <li><b>An empty log audited as intact.</b> See {@link AuditState#EMPTY}.</li>
+     * </ul>
+     */
     public static AuditResult audit(List<ActaRecord> recordsInSeqOrder, byte[] publicKeyX509OrNull) {
-        String expectedPrev = ActaCanonical.GENESIS_HASH;
         List<LinkResult> links = new ArrayList<>();
+        if (recordsInSeqOrder == null || recordsInSeqOrder.isEmpty()) {
+            return new AuditResult(AuditState.EMPTY, false, 0L, null, 0L, links);
+        }
+
+        String expectedPrev = ActaCanonical.GENESIS_HASH;
+        long expectedSeq = 1L;
         for (ActaRecord r : recordsInSeqOrder) {
             String formatRejection = ActaCanonical.formatRejectionReasonOrNull(r);
             if (formatRejection != null) {
                 links.add(new LinkResult(r.chainSeq(), false, formatRejection));
-                return new AuditResult(false, links.size(), r.chainSeq(), links);
+                return broken(links, r.chainSeq(), recordsInSeqOrder.size());
+            }
+
+            // O6 / N11: the sequence must be contiguous from 1, checked BEFORE anything else about this
+            // record, because a gap means a record is missing and no amount of per-record integrity says
+            // anything about the records that are not there.
+            if (r.chainSeq() != expectedSeq) {
+                links.add(new LinkResult(r.chainSeq(), false,
+                        "CHAIN_SEQ_NOT_CONTIGUOUS: expected chainSeq " + expectedSeq + " at position "
+                                + expectedSeq + " of the log but this record declares " + r.chainSeq()
+                                + ". A chain whose sequence is not 1..N with no gaps has had records "
+                                + "removed, reordered or inserted."));
+                return broken(links, r.chainSeq(), recordsInSeqOrder.size());
             }
 
             // Recompute the FACTS, never trust the declared coreHash.
@@ -59,15 +120,15 @@ public final class ChainAuditor {
                 links.add(new LinkResult(r.chainSeq(), false,
                         "RECORD_FACTS_TAMPERED: declared coreHash " + r.coreHash()
                                 + " but this record's own facts recompute to " + recomputedCoreHash));
-                return new AuditResult(false, links.size(), r.chainSeq(), links);
+                return broken(links, r.chainSeq(), recordsInSeqOrder.size());
             }
 
-            String canonicalVerdicts = ActaCanonical.canonicalVerdicts(r.verdicts());
-            String recomputedHash = ActaCanonical.sealedHash(r.previousHash(), recomputedCoreHash, canonicalVerdicts);
+            String verdictsDigest = ActaCanonical.canonicalVerdictsDigest(r.verdicts());
+            String recomputedHash = ActaCanonical.sealedHash(r.previousHash(), recomputedCoreHash, verdictsDigest);
             Verdict v = InvariantVerifier.chainContinuity(expectedPrev, r.previousHash(), r.hash(), recomputedHash);
             if (!v.pass()) {
                 links.add(new LinkResult(r.chainSeq(), false, v.detail()));
-                return new AuditResult(false, links.size(), r.chainSeq(), links);
+                return broken(links, r.chainSeq(), recordsInSeqOrder.size());
             }
 
             if (publicKeyX509OrNull != null) {
@@ -82,7 +143,7 @@ public final class ChainAuditor {
                     links.add(new LinkResult(r.chainSeq(), false,
                             "SIGNATURE_INVALID: the stored signature does not verify under the supplied "
                                     + "notary public key"));
-                    return new AuditResult(false, links.size(), r.chainSeq(), links);
+                    return broken(links, r.chainSeq(), recordsInSeqOrder.size());
                 }
             }
 
@@ -90,7 +151,12 @@ public final class ChainAuditor {
                     + "; facts recompute to the declared coreHash"
                     + (publicKeyX509OrNull != null ? "; signature verifies" : "; signature NOT checked (no key supplied)")));
             expectedPrev = r.hash();
+            expectedSeq++;
         }
-        return new AuditResult(true, links.size(), null, links);
+        return new AuditResult(AuditState.INTACT, true, links.size(), null, (long) recordsInSeqOrder.size(), links);
+    }
+
+    private static AuditResult broken(List<LinkResult> links, long brokenAtSeq, int totalRecords) {
+        return new AuditResult(AuditState.BROKEN, false, links.size(), brokenAtSeq, (long) totalRecords, links);
     }
 }

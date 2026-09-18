@@ -100,16 +100,31 @@ public final class ActaVerifyCli {
         ActaOfflineVerifier.Outcome outcome = ActaOfflineVerifier.verify(acta, publicKeyX509, previousActaOrNull);
         TrustAnchor anchor = evaluateTrustAnchor(publicKeyX509);
 
-        out.println("Acta " + acta.actaId() + " (chain seq " + acta.chainSeq()
-                + ", evidence grade " + acta.evidenceGrade()
-                + ", format " + describeFormat(acta) + ")");
-        out.println();
+        // ORDER CHANGED 2026-09-17 20:25 (open item O13). The header used to print
+        // "evidence grade ATTESTED" as the FIRST line, four lines above the HASH_INTEGRITY result. On a
+        // file whose grade had been tampered with, the first thing a reader saw was the attacker's claim,
+        // stated by this tool in its own voice, and the refutation arrived later. The integrity verdicts
+        // now come FIRST, and the header fields that come from the file are printed afterwards, each
+        // explicitly labelled as claimed-by-the-file and qualified by whether integrity actually held.
         out.println(padLabel("TRUST_ANCHOR") + anchor.label() + "  " + anchor.detail());
         out.println(padLabel("HASH_INTEGRITY") + verdictLabel(outcome.hashIntegrityOk()) + "  " + outcome.hashIntegrityDetail());
         out.println(padLabel("SIGNATURE") + verdictLabel(outcome.signatureOk()) + "  " + outcome.signatureDetail());
         for (Verdict v : outcome.recomputedVerdicts()) {
             out.println(padLabel(v.rule()) + verdictLabel(v.pass()) + "  " + v.detail());
         }
+        out.println();
+
+        boolean integrityHeld = outcome.hashIntegrityOk() && outcome.signatureOk() && !anchor.pinMismatch();
+        String headerQualifier = integrityHeld
+                ? "verified: these values are covered by the signature checked above"
+                : "CLAIMED BY THE FILE, NOT VERIFIED -- integrity did not hold above, so nothing in this "
+                        + "line is evidence of anything";
+        out.println("Acta header (" + headerQualifier + ")");
+        out.println("  actaId         " + acta.actaId());
+        out.println("  chain seq      " + acta.chainSeq());
+        out.println("  evidence grade " + acta.evidenceGrade()
+                + " (source: " + describeEvidenceSource(acta) + ")");
+        out.println("  format         " + describeFormat(acta));
         out.println();
 
         boolean overallPass = outcome.overallPass() && !anchor.pinMismatch();
@@ -170,6 +185,21 @@ public final class ActaVerifyCli {
             return "UNVERSIONED/pre-" + ActaCanonical.ACTA_FORMAT_VERSION;
         }
         return declared;
+    }
+
+    /** Spells out what an evidence grade is actually resting on (EVIDENCE-GRADE-POLICY ACTION A4), so
+     *  "ATTESTED" can never be read as "the rail told us" when the rail confirmation arrived in the same
+     *  payload as the intent it is supposed to corroborate. */
+    private static String describeEvidenceSource(ActaRecord acta) {
+        String source = acta.evidenceSource();
+        if (source == null || source.isBlank()) {
+            return "UNDECLARED";
+        }
+        if (ActaCanonical.EVIDENCE_SOURCE_CLIENT_SUPPLIED.equals(source)) {
+            return source + " -- the rail confirmation was supplied by the CLIENT, in the same payload as "
+                    + "the intent it corroborates; the notary did not fetch it from the rail";
+        }
+        return source;
     }
 
     private static String padLabel(String label) {

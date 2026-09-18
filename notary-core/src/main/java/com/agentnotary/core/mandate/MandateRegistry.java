@@ -28,31 +28,62 @@ import java.util.concurrent.atomic.AtomicLong;
  * beta-1: an action stamped exactly at the amendment instant passed (the comparison was strict
  * {@code isAfter}), and - because {@code Instant.now()} has about 1 ms effective granularity on this
  * machine, so an amend and an ingest inside one tick carry the IDENTICAL instant - a same-tick race
- * passed 5 out of 5 runs under the superseded version. The prior version is therefore now closed at
+ * passed 5 out of 5 runs under the superseded version. The prior version was therefore closed at
  * {@code amendedAt.minusNanos(1)}, and {@code InvariantVerifier.mandateRespected} compares with
  * {@code !isBefore} (exclusive upper edge). The third and largest edge - a client simply BACKDATING
  * {@code occurredAt} by an hour - is closed in {@code InvariantVerifier} by evaluating the window
  * against the notary's own {@code receivedAt} instead.
+ *
+ * <p><b>CORRECTED 2026-09-17 20:25 (open item O7, attack N5).</b> The {@code amendedAt.minusNanos(1)}
+ * close-out was a kludge that fixed one edge and opened two others, both measured: {@code amend} always
+ * closed the prior version at the amendment instant but took the NEW version's {@code validFrom} from the
+ * caller, so a BACKDATED {@code validFrom} made the two windows OVERLAP by up to 86,399 s (two versions
+ * with different limits both valid at once), and a FORWARD-DATED one left a DEAD WINDOW in which no
+ * version authorised anything and every payment failed {@code MANDATE_NOT_YET_VALID}. MANDATE-LANGUAGE-v0
+ * section 5 says "the old version's valid_until is set to the new version's valid_from at amendment time
+ * - versions never overlap in validity", and that is now literally what happens:
+ *
+ * <ul>
+ *   <li>the prior version is closed at the NEW version's {@code validFrom} (still only ever TIGHTENING:
+ *       if its own {@code validUntil} was already earlier, it is left exactly as it was);</li>
+ *   <li>a {@code validFrom} EARLIER than the amendment instant is REFUSED
+ *       ({@code MANDATE_AMENDMENT_BACKDATED}), because closing the prior version at a past instant would
+ *       retroactively un-authorise actions it legitimately authorised, and would produce a version whose
+ *       {@code validUntil} precedes its own {@code validFrom};</li>
+ *   <li>{@code validFrom == null} means "effective at the amendment instant", which is the only
+ *       race-free way for a caller to say "now" - and it removes the 1 ns kludge, because v1 then closes
+ *       exactly where v2 opens, with no gap and no overlap.</li>
+ * </ul>
  */
 public final class MandateRegistry {
 
     private final Map<String, List<Mandate>> versionsById = new ConcurrentHashMap<>();
     private final AtomicLong idSeq = new AtomicLong(1);
 
-    /** Registers a brand-new mandate, version 1. */
+    /** Registers a brand-new mandate, version 1. A {@code null} {@code validFrom} means "effective at the
+     *  registration instant". */
     public synchronized Mandate register(MandateRequest request) {
         String mandateId = "mandate-" + idSeq.getAndIncrement();
+        Instant registeredAt = Instant.now();
+        Instant validFrom = request.validFrom() != null ? request.validFrom() : registeredAt;
         Mandate mandate = new Mandate(mandateId, 1, null, request.principalId(), request.agentId(),
-                request.validFrom(), request.validUntil(), request.perTransactionMaxMinor(), request.perDayMaxMinor(),
+                validFrom, request.validUntil(), request.perTransactionMaxMinor(), request.perDayMaxMinor(),
                 copyOf(request.allowedCurrencies()), copyOf(request.counterpartyAllowList()),
                 copyOf(request.counterpartyDenyList()), request.approvalRequiredThresholdMinor(),
-                request.openingBalanceMinor(), Instant.now());
+                request.openingBalanceMinor(), registeredAt);
         versionsById.put(mandateId, new CopyOnWriteArrayList<>(List.of(mandate)));
         return mandate;
     }
 
-    /** Amends an existing mandate: closes the current version (see class javadoc) and creates version
-     *  N+1 linked to N. */
+    /**
+     * Amends an existing mandate: closes the current version at the new version's {@code validFrom} (see
+     * class javadoc) and creates version N+1 linked to N.
+     *
+     * @throws NoSuchElementException   when {@code mandateId} is not registered.
+     * @throws IllegalArgumentException {@code MANDATE_AMENDMENT_BACKDATED}, when the request's
+     *         {@code validFrom} is before the amendment instant. Refusing is the point: a silent
+     *         acceptance is what produced the measured 86,399 s window overlap.
+     */
     public synchronized Mandate amend(String mandateId, MandateRequest request) {
         List<Mandate> versions = versionsById.get(mandateId);
         if (versions == null || versions.isEmpty()) {
@@ -61,12 +92,17 @@ public final class MandateRegistry {
         int previousIndex = versions.size() - 1;
         Mandate previous = versions.get(previousIndex);
         Instant amendedAt = Instant.now();
-        // MR-3, second pass: close the superseded version one nanosecond BEFORE the amendment instant,
-        // so an action landing in the SAME clock tick as the amendment (identical Instant on a ~1 ms
-        // granularity clock) is already outside the old version's window. Still only ever TIGHTENS: if
-        // the old version's own validUntil was already earlier, it is left exactly as it was.
-        Instant closeAt = amendedAt.minusNanos(1);
-        Instant closedValidUntil = closeAt.isBefore(previous.validUntil()) ? closeAt : previous.validUntil();
+        Instant newValidFrom = request.validFrom() != null ? request.validFrom() : amendedAt;
+        if (newValidFrom.isBefore(amendedAt)) {
+            throw new IllegalArgumentException("MANDATE_AMENDMENT_BACKDATED: the new version's validFrom "
+                    + newValidFrom + " is before the amendment instant " + amendedAt + ". A backdated "
+                    + "amendment would either overlap the version it supersedes or retroactively "
+                    + "un-authorise actions that version legitimately authorised. Pass validFrom = null "
+                    + "for 'effective now', or an instant at or after the amendment.");
+        }
+        // O7: the superseded version closes EXACTLY where the new one opens - no overlap, no dead window,
+        // and no 1 ns kludge. Still only ever TIGHTENS.
+        Instant closedValidUntil = newValidFrom.isBefore(previous.validUntil()) ? newValidFrom : previous.validUntil();
         Mandate closedPrevious = new Mandate(previous.mandateId(), previous.version(), previous.previousVersion(),
                 previous.principalId(), previous.agentId(), previous.validFrom(), closedValidUntil,
                 previous.perTransactionMaxMinor(), previous.perDayMaxMinor(), previous.allowedCurrencies(),
@@ -75,7 +111,7 @@ public final class MandateRegistry {
         versions.set(previousIndex, closedPrevious);
 
         Mandate next = new Mandate(mandateId, previous.version() + 1, previous.version(), request.principalId(),
-                request.agentId(), request.validFrom(), request.validUntil(), request.perTransactionMaxMinor(),
+                request.agentId(), newValidFrom, request.validUntil(), request.perTransactionMaxMinor(),
                 request.perDayMaxMinor(), copyOf(request.allowedCurrencies()),
                 copyOf(request.counterpartyAllowList()), copyOf(request.counterpartyDenyList()),
                 request.approvalRequiredThresholdMinor(), request.openingBalanceMinor(), amendedAt);

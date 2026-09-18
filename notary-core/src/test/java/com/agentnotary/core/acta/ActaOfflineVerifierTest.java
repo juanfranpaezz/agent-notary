@@ -55,7 +55,10 @@ class ActaOfflineVerifierTest {
                 acta.cumulativeDayTotalMinorIncludingThis(), acta.ledgerEffect(), acta.maxTimestampSkewSeconds(),
                 acta.verdicts(), acta.previousHash(), acta.coreHash(), acta.hash(), acta.signatureAlgorithm(),
                 acta.signatureBase64(), acta.notaryPublicKeyBase64(), acta.evidenceGrade(), acta.chainSeq(),
-                acta.actaFormatVersion(), acta.approvalFirstUse(), acta.railTransactionFirstUse());
+                acta.actaFormatVersion(), acta.approvalFirstUse(), acta.railTransactionFirstUse(),
+                // v3 (2026-09-17): four new record components, all passed through UNCHANGED from the
+                // original acta, so this fixture still differs from it in exactly one field (the amount).
+                acta.actaSalt(), acta.evidenceSource(), acta.bodyErasedAt(), acta.clientActionRefOrNull());
 
         ActaOfflineVerifier.Outcome outcome = ActaOfflineVerifier.verify(tampered, keyPair.getPublic().getEncoded());
 

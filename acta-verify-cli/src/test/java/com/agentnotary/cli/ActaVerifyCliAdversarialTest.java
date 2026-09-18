@@ -59,7 +59,7 @@ class ActaVerifyCliAdversarialTest {
         MandateSnapshot mandate = new MandateSnapshot("mandate-demo", 1, 10_000L, 25_000L, Set.of("USD"), Set.of(),
                 Set.of("blocked-vendor"), null, Instant.parse("2026-01-01T00:00:00Z"), Instant.parse("2027-01-01T00:00:00Z"));
         ActionEventCore event = new ActionEventCore("pay", "vendor-a", 4_000L, "USD", "rail-ref-1", "intent-hash-x", NOW);
-        LedgerEffect ledgerEffect = new LedgerEffect("principal:acme:USD", "counterparty:vendor-a:USD",
+        LedgerEffect ledgerEffect = LedgerEffect.ofComposedIds("principal:acme:USD", "counterparty:vendor-a:USD",
                 100_000L, 96_000L, 0L, 4_000L);
         return ActaBuilder.build("acta-cli-adv", NOW, null, mandate, event, null, null, 4_000L, ledgerEffect,
                 com.agentnotary.core.verifier.InvariantVerifier.DEFAULT_MAX_TIMESTAMP_SKEW_SECONDS,

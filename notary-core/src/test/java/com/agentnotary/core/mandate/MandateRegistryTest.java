@@ -18,8 +18,20 @@ import org.junit.jupiter.api.Test;
 
 class MandateRegistryTest {
 
+    /**
+     * FIXTURE CHANGED 2026-09-17 20:25 (open item O7). This is a FIXTURE change, not an assertion change:
+     * {@code validFrom} moved from the hard-coded past instant {@code 2026-09-01T00:00:00Z} to
+     * {@code null}, which means "effective at the instant this request is processed".
+     *
+     * <p>Why it had to move: {@code amend} now closes the superseded version at the NEW version's
+     * {@code validFrom} and REFUSES a {@code validFrom} earlier than the amendment instant. A hard-coded
+     * past {@code validFrom} IS the backdated amendment that produced the measured 86,399 s window
+     * overlap (attack N5), so every {@code amend} in this file would now - correctly - throw
+     * {@code MANDATE_AMENDMENT_BACKDATED}. No assertion below was weakened; one was RESTORED to its
+     * original, stricter form (see {@code amend_createsLinkedVersion2_andClosesVersion1}).
+     */
     private static MandateRequest request(long perTxMax) {
-        return new MandateRequest("acme-corp", "agent-007", Instant.parse("2026-09-01T00:00:00Z"),
+        return new MandateRequest("acme-corp", "agent-007", null,
                 Instant.parse("2026-12-31T23:59:59Z"), perTxMax, 25_000L, Set.of("USD"), Set.of(),
                 Set.of("blocked-vendor"), null, 100_000L);
     }
@@ -58,14 +70,13 @@ class MandateRegistryTest {
         assertEquals(v1.validFrom(), reloadedV1.validFrom());
         assertTrue(!reloadedV1.validUntil().isAfter(v1.validUntil()),
                 "v1's validUntil must be TIGHTENED (never loosened) by amendment");
-        // MECHANICAL ADJUSTMENT 2026-09-17, deliberately NOT a weakening: amend() now closes the prior
-        // version ONE NANOSECOND before the amendment instant (MR-3 second pass, so an ingest landing in
-        // the SAME clock tick as the amendment is already outside the old window). The tolerance here
-        // therefore widens by exactly that 1 ns and by nothing else; the assertion still forbids any
-        // arbitrary backdating of v1's validUntil.
-        assertTrue(!reloadedV1.validUntil().isBefore(beforeAmend.minusNanos(1)),
-                "v1's new validUntil must be at the amendment instant (minus the deliberate 1ns), "
-                        + "not arbitrarily in the past");
+        // RESTORED 2026-09-17 20:25 to its ORIGINAL, STRICTER form (open item O7). The 2026-09-17 16:15
+        // pass had widened this by 1 ns because amend() closed the prior version at
+        // amendedAt.minusNanos(1) - a kludge. amend() now closes the prior version at the NEW version's
+        // validFrom, which for a null-validFrom request IS the amendment instant, so the original
+        // zero-tolerance assertion holds again and the widening is gone.
+        assertTrue(!reloadedV1.validUntil().isBefore(beforeAmend),
+                "v1's new validUntil must be at the amendment instant, not arbitrarily in the past");
         assertEquals(v2, registry.latest(v1.mandateId()).orElseThrow());
     }
 

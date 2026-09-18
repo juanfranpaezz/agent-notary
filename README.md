@@ -1,4 +1,4 @@
-# Agent Notary — Phase 0 "beta 1"
+# Agent Notary — Phase 0, acta format `agent-notary-acta/v3`
 
 Agent Notary is a **SaaS for AI agents**, not an "AI SaaS". It is a deterministic, no-model witness
 and verifier for money-moving actions an AI agent takes on behalf of a human or a company. Every
@@ -138,10 +138,24 @@ a permanent regression test that was RED at commit `bc953dd` and is GREEN now.
 
 ## How to run
 
+On macOS/Linux, or Windows with Git Bash plus `curl` and `jq`:
+
 ```
 mvn -q package
 demo/run-demo.sh
 ```
+
+On Windows with nothing but PowerShell and a Java 21 JDK (no bash, no curl, no jq):
+
+```
+mvn -q package
+powershell -ExecutionPolicy Bypass -File demo\run-demo.ps1
+```
+
+Both scripts do the same thing and print the same summary. `run-demo.ps1` is a PARALLEL implementation,
+not a wrapper: it uses `Invoke-RestMethod` and `ConvertTo-Json` instead of `curl` and `jq`, because on a
+stock Windows machine none of bash, curl-the-real-one or jq is a given, and a partner's first five
+minutes should not be spent on their PATH.
 
 The demo registers one mandate (per-transaction max 100.00 USD, per-day max 250.00 USD, currency USD,
 one denied counterparty), submits three actions where the third exceeds the per-transaction limit,
@@ -184,6 +198,16 @@ Every acta carries an `evidenceGrade`, honestly reflecting what backs it — nev
   confirmation with `railTransactionId = ""` was graded ATTESTED, and a confirmation that outright
   CONTRADICTED the intent was graded ATTESTED while `RAIL_MATCH` printed FAIL on the same acta. The code
   now does what this line says.)*
+**READ THIS BEFORE USING THE WORD "ATTESTED" WITH ANYONE (2026-09-17).** Today the rail confirmation is
+**CLIENT-SUPPLIED, in the same request body as the intent it is supposed to corroborate.** The notary does
+not fetch it from the rail, does not call the rail, and has no rail adapter at all. So `ATTESTED` means
+exactly one thing: *the client made two statements and they agree with each other*. It does NOT mean the
+rail told us anything. A client that is wrong, or lying, about both halves produces an `ATTESTED` acta.
+Every acta now carries a signed `evidenceSource` field (`CLIENT_SUPPLIED` / `NOTARY_FETCHED`), the offline
+CLI prints it next to the grade in those words, and every acta this build emits is `CLIENT_SUPPLIED` —
+there is no code path that can produce the other value yet. What upgrades `ATTESTED` into something
+stronger is a rail adapter that fetches the confirmation independently; that is Phase 1.
+
 - **SIGNED** — the rail's own confirmation is itself cryptographically verified (the rail signed its
   confirmation, and the notary checked that signature). **Beta-1 never emits this grade** — there is no
   rail-signature verification yet. Phase 1 (`DEV-PLAN-v0.md`) adds it per-rail as each integration's
@@ -260,34 +284,148 @@ including through the packaged `acta-verify.jar`.
   mandate can move 1,000,000 in a day without any single cap being exceeded. A cross-mandate aggregate
   cap is not implemented and is not in beta-1 (this is case MR-7 of the 2026-09-17 verification, and it
   is still open).
-- **`railTimestamp` is recorded but never checked against `occurredAt`.** A rail confirmation whose
-  timestamp sits 60 days away from the action it claims to settle still passes `RAIL_MATCH` — the
-  plausibility check does not exist (case RM-6, still open).
+- **`railTimestamp` plausibility is a COARSE 7-day guard, not settlement verification (changed
+  2026-09-17).** Until this build the rail's own timestamp was recorded and never checked at all: a
+  confirmation stamped 60 days before the action it claimed to settle passed `RAIL_MATCH` and bought the
+  acta an `ATTESTED` grade (case RM-6). A gap larger than 7 days in either direction now fails
+  `RAIL_TIMESTAMP_IMPLAUSIBLE`. The window is deliberately wide because rails batch and back-date, so it
+  separates "settled the next business day" from "settled two months before the agent decided" — it does
+  NOT verify that the settlement is the right one. A rail that supplies no timestamp (most of them) is
+  not refused, and the verdict says the settlement instant went unchecked.
 - **Currency codes are compared exactly, so `usd` is not `USD`.** A legitimate integration sending a
   lowercase currency code against a mandate allowing `USD` fails `CURRENCY_NOT_ALLOWED`. Safe direction,
   but it is a false FAIL and will break real gateway payloads (case PASS-4, still open). Unlike
   counterparty and principal identifiers, currency is NOT normalised.
-- **Idempotency needs a rail transaction id.** Duplicate-submission protection keys on
-  `railConfirmation.railTransactionId`. An action submitted with NO rail confirmation carries no rail
-  identity and is therefore NOT deduplicated — submitting it twice still produces two actas.
-- **An empty chain audits as intact.** `ChainAuditor.audit` returns `intact=true, checkedCount=0` for a
-  zero-record log, so "the chain is intact" is vacuously true for a wiped store (still open).
+- **Idempotency needs EITHER a `clientActionRef` OR a rail transaction id (changed 2026-09-17).** Send
+  a `clientActionRef` — your own key for this action — and a repeat of the same (principal,
+  clientActionRef) returns the ORIGINAL acta, with no second ledger effect and no second day-bucket
+  increment. It is optional and it is inside the signed facts. **Without it, and without a rail
+  transaction id, a retried `POST /api/actions` still produces a second acta and a second debit**, which
+  is exactly what a timeout-and-retry does to any HTTP client. Send the ref.
+- **A TAIL-truncated chain is still invisible without a published head (narrowed 2026-09-17).**
+  `ChainAuditor` now requires `chainSeq` to run 1..N with no gaps, so a record deleted from the MIDDLE, a
+  reordering, or a missing genesis record all fail `CHAIN_SEQ_NOT_CONTIGUOUS` — at the previous build a
+  3-record log with its middle record removed audited as intact. What it still cannot see is the TAIL
+  being dropped, because 1..N-1 is contiguous. The audit therefore publishes `expectedHeadSeq`, and only
+  a head published somewhere the attacker does not control closes this. An EMPTY log now returns a
+  distinct `EMPTY` state with `intact=false`, instead of the `intact=true, checked=0` that made "the
+  chain is intact" vacuously true for a wiped store.
 - **Conservation is checked per RECORD, never per PERIOD.** `LedgerBook` exposes `allPostings()` but
   nothing ever sums the book, so spec clause 4.1's "per period" conservation is not implemented.
 - **Timestamp monotonicity across the chain is never checked.**
 - **No auth, no UI** — by design, this is a beta-1 backend only. Combined with the unauthenticated
   mandates above, this means beta-1 assumes a trusted network perimeter.
 
+- **NO ENDPOINT OF THIS SERVICE HAS ANY AUTHENTICATION, and the service binds to 127.0.0.1 for that
+  reason.** There is no `spring-boot-starter-security` on the classpath, no filter chain, and no API key:
+  `GET /api/actas` returns EVERY acta of every principal, `GET /api/actas/audit-chain` returns the whole
+  chain audit, and `GET /api/mandates/{id}` returns the full mandate including `principalId`, `agentId`
+  and `openingBalanceMinor`. Spring Boot's default binding is `0.0.0.0`; since 2026-09-17
+  `application.yml` sets `server.address: 127.0.0.1` and a test asserts it on the packaged resource.
+  **Do not change that line to make a demo reachable over a network.** Exposing this build on any network
+  hands everything to everyone on it. An auth stack is Phase 1.
+- **Identifier normalisation is pinned, and it deliberately does NOT fold homoglyphs (changed
+  2026-09-17).** Identifiers are compared after NFKC, stripping every Unicode whitespace and format
+  character, then case-folding. Until this build `String.trim()` stripped only characters `<= U+0020`, so
+  with `scammer-x` on a deny list, an NBSP-padded, an ideographic-space-padded and a
+  zero-width-space-suffixed spelling of the same string all PASSED. Fullwidth spellings now fold too
+  (NFKC). What deliberately does NOT fold: a Cyrillic homoglyph and the `U+2010` HYPHEN remain DIFFERENT
+  identifiers from their ASCII lookalikes, because folding confusables would silently merge two genuinely
+  distinct legal entities — a worse defect than the one it fixes. Confusable-skeleton detection is open.
+- **An ingest is refused outright if an identifier is really personal or payment data.** A
+  `counterpartyId`, `approverId` or `principalId` that is an e-mail address, a mod-97-valid IBAN or a
+  Luhn-valid 13-19 digit card number is refused with `IDENTIFIER_LOOKS_LIKE_PERSONAL_DATA` (HTTP 400):
+  nothing is posted and no acta is emitted. **This is not PII detection**: a name, a phone number, a
+  national id or a postal address all pass. It catches the three shapes that are unambiguous, common and
+  severe, because an acta is permanent and hash-chained and the chain cannot forget.
+- **A FAILING acta still returns HTTP 201.** A client that checks only the status code treats a refused
+  payment as accepted; the verdicts in the body are the answer. Deliberately unchanged in this pass —
+  it is a client-contract decision, not a hardening one. Note the contrast with the refusals above, which
+  are 400s: an action that VIOLATES a rule is witnessed, an input that is not a well-formed action is not.
+- **The stored acta carries NO `CHAIN_CONTINUITY` verdict, by design (changed 2026-09-17).** A freshly
+  sealed acta cannot check its own chain link — there is no independent source at sealing time — so it
+  carries `CHAIN_CONTINUITY_UNVERIFIED` and reports `CHAIN_CONTINUITY` in `unperformedChecks()`. **Do not
+  compute "all six invariants passed" by ANDing `verdicts[].pass`**: that boolean is `true` for an honest
+  acta whose chain link nobody has checked. Read `unperformedChecks()`, and get the real check from
+  `ChainAuditor.audit` (server-side, whole log) or by passing the preceding acta to the offline verifier.
+- **A late rail confirmation cannot be attached to an existing acta.** The evidence grade is fixed at
+  sealing time. Re-submitting the action with the confirmation attached is a SECOND economic action: it
+  debits the principal twice, consumes the daily cap twice, and leaves two actas that nothing links
+  (`LateRailPromotionCharacterizationTest` asserts all three). With a `clientActionRef` the double debit
+  disappears but the grade does not rise either — the confirmation is silently discarded. The fix is a
+  grade-amendment record (`supersedesActaId`, `gradeBefore`/`gradeAfter`, no ledger effect) and it is not
+  built. Until it is: submit each action ONCE, with the confirmation if you have it, and accept
+  `DECLARED` if you do not.
+- **The canonicalization defect that forced the v3 format bump (fixed 2026-09-17).** Formats v1 and v2
+  built the signed byte string by joining unescaped field values with `|`, and rendered sets by
+  comma-joining INSIDE one of those fields. That encoding is not uniquely decodable, and it was measured
+  end to end on the shipped `acta-verify.jar` under a correctly pinned key: an acta with
+  `railReference="0xREALRAILTX|sha256:AAAA"` / `agentIntentHash="sha256:BBBB"` and a REWRITTEN copy with
+  `railReference="0xREALRAILTX"` / `agentIntentHash="sha256:AAAA|sha256:BBBB"` produced the identical
+  `coreHash`, the identical sealed hash, the identical signature, and `OVERALL: PASS` exit 0 on BOTH
+  files. A deny list `{"scammer-x","vendor-z"}` was likewise indistinguishable from
+  `{"scammer-x,vendor-z"}`, so an acta could display a list the principal never signed. **Every field is
+  now length-prefixed** (`9:scammer-x`), null is a distinct marker, and a set emits its element count, so
+  the encoding is uniquely decodable by construction. **v1 and v2 actas are refused by name with
+  `ACTA_FORMAT_UNSUPPORTED`** rather than re-hashed, because a v2 signature proves less than it appears
+  to. Any acta produced before 2026-09-17 20:25 must be re-notarized.
+- **Notary timestamps are whole seconds, and they round UP.** `notaryTimestamp` and `railTimestamp` carry
+  no sub-second part (a microsecond timestamp is a fingerprint that links actas across a leak). Rounding
+  is upward, not truncation: rounding DOWN would let an action received 400 ms after a mandate amendment
+  read as up to a full second BEFORE it, reopening the supersession race at second granularity. The cost
+  is bounded by one second in each direction at a mandate's validity edges.
+- **What the v3 privacy fields do and do NOT do.** Every acta carries a 256-bit `actaSalt` inside the
+  signed facts, so a published `coreHash` is no longer a commitment an outsider can confirm by guessing a
+  (principal, counterparty, amount) triple. The sealed hash commits to the SHA-256 DIGEST of the verdicts
+  rather than their text, so walking a chain no longer discloses the amounts and counterparty ids carried
+  in every later acta's verdict strings. Ledger identities are named `{scope, idRef, currency}` fields,
+  and `bodyErasedAt` is reserved for a future erasure mechanism. **None of this makes an acta safe to
+  hand to a COUNTERPARTY**: one acta still contains the principal's balance before and after, its spend
+  so far that day, its caps, and the entire counterparty allow/deny list, all in plain text. Selective
+  disclosure and salted counterparty commitments are designed, not built.
+- **A mandate amendment may not be backdated (changed 2026-09-17).** `amend` closes the superseded version
+  at the NEW version's `validFrom` and refuses a `validFrom` earlier than the amendment instant with
+  `MANDATE_AMENDMENT_BACKDATED` (HTTP 400). Pass `validFrom: null` for "effective now". Previously the
+  prior version was closed at `amendedAt - 1 ns` while the new version's `validFrom` came from the caller,
+  so a backdated amendment made the two windows OVERLAP by up to a day, and a forward-dated one left a
+  DEAD WINDOW in which no version authorised anything and every payment failed `MANDATE_NOT_YET_VALID`.
+
 ## Tests
 
-`notary-core`: 69 tests (the six invariants exhaustively, including every adversarial case named in the
-original brief — amount exactly at the limit, limit exceeded by one unit, expired mandate, counterparty
-on the deny list, missing approval, rail amount mismatch, tampered previous hash — PLUS every defect
-from the 2026-09-15 adversarial review with a red-then-green regression test: approval binding
-(AV-1), the overdraft leg-flip (OD-1/OD-2), mandate closing on amendment (MR-3), the tautological chain
-check (CC-6), and timestamp skew (MR-2) — plus the ledger, mandate versioning, ML-DSA signing, JSON
-round-trip, chain auditing and PEM codec).
-`notary-app`: 10 tests (fail-closed key manager, full REST flow matching the demo scenario, mandate
-amendment, the per-day cadence bucket keyed by receive time (MR-1), non-positive-amount rejection at
-ingest (OD-2 wiring)). `acta-verify-cli`: 6 tests (the real CLI entry point, both outcomes, on real
-files on disk, including the pair-aware chain check).
+`mvn test` runs the whole suite; **zero skipped, zero disabled** is a standing requirement, and no test
+in this repo carries `@Disabled`, `@Ignore` or an `assumeTrue`.
+
+- **`notary-core`** - the six invariants exhaustively (amount exactly at the limit, limit exceeded by one
+  unit, expired mandate, counterparty on the deny list, missing approval, rail amount mismatch, tampered
+  previous hash), plus a red-then-green regression test for every defect from the 2026-09-15 adversarial
+  review (AV-1 approval binding, OD-1/OD-2 the overdraft leg-flip, MR-3 mandate closing on amendment,
+  CC-6 the tautological chain check, MR-2 timestamp skew), plus the 2026-09-17 independent verification
+  (finding A - three displayed-but-unsigned fields; finding C - the stored chain verdict; finding D - the
+  decorative money-conservation check; RM-2/RM-3/CC-1; MR-5b/MR-6/MR-9/MR-10/OD-7), plus the ledger,
+  mandate versioning, ML-DSA signing, JSON round-trip, chain auditing and PEM codec.
+- **`notary-app`** - the same defects driven through the REAL ingest path a client reaches, plus the
+  fail-closed key manager and the full REST flow.
+- **`acta-verify-cli`** - the real CLI entry point, both outcomes, on real files on disk, including the
+  pair-aware chain check and the trust-anchor pin firing all three ways.
+
+Added by the 2026-09-17 20:25 beta-2 pass, each one a permanent guard for an open item of the
+17:10 independent verification:
+
+| test class | guards |
+|---|---|
+| `ActaCanonicalCollisionTest` | O1/O2 - the canonicalization collision (N9, N10), the verdict digest (A2), and that every verdict code is value-free (A3) |
+| `ActaFormatVersionV3Test` | v1 AND v2 actas refused BY NAME, v3 accepted |
+| `ActaV3PrivacyFieldsTest` | `actaSalt`, whole-second timestamps, named ledger identities, `bodyErasedAt`, `evidenceSource` - each present AND inside the signature |
+| `InvariantVerifierUnicodeIdentityTest` | O3 - the invisible-character deny-list bypass, and what the normal form deliberately does NOT fold |
+| `ApprovalNotaryClockTest` | O4 - an approval dated in the future of the notary clock |
+| `RailTimestampPlausibilityTest` | O9 - a rail timestamp 60 days from the action it claims to settle |
+| `ChainAuditorContiguityTest` | O6 - a deleted middle record, an empty log, and the tail-truncation residual |
+| `MandateAmendmentWindowTest` | O7 - the window overlap and the dead window |
+| `ActaStoreBeta2HardeningTest` | O5 - the cross-tenant approval-id namespace; `clientActionRef` idempotency; the refusals that fire before any ledger mutation |
+| `LateRailPromotionCharacterizationTest` | a KNOWN, UNFIXED limit, asserted as characterization |
+| `IdentifierPrivacyGuardTest` | the e-mail / IBAN / PAN ingest guard, both ways, with near-miss cases |
+| `LoopbackBindingTest` | `server.address: 127.0.0.1` on the packaged resource, and the README disclosure |
+| `ActaVerifyCliHeaderOrderTest` | O13 - the file's own claims never printed above the integrity verdict |
+| `ActaTamperAdversarialTest#noInputPathEmitsSigned` | no input matrix (96 combinations) can emit the grade `SIGNED` |
+
+Every one of these fires BOTH ways where an outcome pair exists: the fix-and-the-guard, not just the fix.

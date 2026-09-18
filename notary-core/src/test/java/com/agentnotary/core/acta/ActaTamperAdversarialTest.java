@@ -132,6 +132,13 @@ class ActaTamperAdversarialTest {
      * {@code demo/output/acta*.json} contains - was built as {@code chainContinuity(prev, prev, null, null)},
      * a value compared to ITSELF, and read {@code [true, true, true]} over three consecutive actas. The
      * portable receipt carried a check that had never been performed.
+     *
+     * <p><b>ONE LINE CHANGED 2026-09-17 20:25, flagged (open item O8).</b> The lookup moved from
+     * {@code InvariantVerifier.CHAIN_CONTINUITY} to {@code CHAIN_CONTINUITY_UNVERIFIED}, because the
+     * stored marker now carries a DISTINCT RULE NAME. Both original assertions are kept verbatim and
+     * both still hold; a third, STRICTER one is added below them, asserting what the rename is actually
+     * for - that no verdict named {@code CHAIN_CONTINUITY} exists on a stored acta at all, so a machine
+     * ANDing {@code verdicts[].pass} cannot read an unperformed check as a passed one.
      */
     @Test
     void storedChainVerdict_isMarkedUnverifiedAtCreation_notAsAPassedCheck() {
@@ -139,11 +146,81 @@ class ActaTamperAdversarialTest {
         ActaRecord acta = buildPassingActa(keyPair);
 
         Verdict stored = acta.verdicts().stream()
-                .filter(v -> v.rule().equals(InvariantVerifier.CHAIN_CONTINUITY)).findFirst().orElseThrow();
+                .filter(v -> v.rule().equals(InvariantVerifier.CHAIN_CONTINUITY_UNVERIFIED)).findFirst().orElseThrow();
 
         assertTrue(stored.detail().startsWith("UNVERIFIED_AT_CREATION"), stored.detail());
         assertFalse(stored.detail().startsWith("linked to previous hash"),
                 "the stored verdict must not read as a performed chain check: " + stored.detail());
+
+        assertTrue(acta.verdicts().stream().noneMatch(v -> v.rule().equals(InvariantVerifier.CHAIN_CONTINUITY)),
+                "a stored acta must carry NO verdict named CHAIN_CONTINUITY, because no chain check was "
+                        + "performed at sealing time: " + acta.verdicts());
+        assertEquals(java.util.List.of(InvariantVerifier.CHAIN_CONTINUITY), acta.unperformedChecks(),
+                "the acta must REPORT the check it did not perform, so a consumer reads this instead of "
+                        + "ANDing verdicts[].pass");
+    }
+
+    /**
+     * EVIDENCE-GRADE-POLICY-v0 ACTION A1 (case T8): <b>no input matrix can make the builder emit the
+     * grade {@code SIGNED}.</b>
+     *
+     * <p>Why this test exists rather than a comment. The evidence ladder has three rungs -
+     * {@code DECLARED}, {@code ATTESTED}, {@code SIGNED} - and {@code SIGNED} is defined as "the RAIL
+     * cryptographically signed the confirmation, and the notary verified that signature". No code path in
+     * this build can reach it: there is no rail adapter and {@code RailConfirmation} carries no signature
+     * field at all. That absence is the kind of thing that quietly stops being true - somebody adds a
+     * field, somebody widens a branch - and the failure mode is an acta telling a payouts partner the
+     * rail cryptographically vouched for a payment when nobody did. So it is asserted over the whole
+     * input matrix instead of assumed.
+     *
+     * <p>The matrix is 4 rail shapes (absent / matching / amount-contradicting / blank tx id) x 2
+     * (approval absent / present) x 2 (approval first use / replayed) x 2 (rail tx first use / replayed)
+     * x 3 rail timestamps (absent / same instant / 60 days early) = 96 combinations. It also asserts that
+     * BOTH reachable grades actually occur, so the test cannot pass by the grade being pinned to one
+     * value.
+     */
+    @Test
+    void noInputPathEmitsSigned() {
+        KeyPair keyPair = BcMlDsaSigner.generateKeyPair();
+        BcMlDsaSigner signer = new BcMlDsaSigner(keyPair);
+        MandateSnapshot mandate = TestFixtures.mandate(10_000L, 25_000L, java.util.Set.of("USD"),
+                java.util.Set.of(), java.util.Set.of(), 1_000L, TestFixtures.MANDATE_FROM,
+                TestFixtures.MANDATE_UNTIL);
+        ActionEventCore event = TestFixtures.event("vendor-a", 4_000L, "USD", NOW);
+
+        RailConfirmation matching = new RailConfirmation("rail-tx-1", 4_000L, "USD", "vendor-a");
+        RailConfirmation contradicting = new RailConfirmation("rail-tx-1", 999_999L, "USD", "vendor-a");
+        RailConfirmation blankId = new RailConfirmation("", 4_000L, "USD", "vendor-a");
+        com.agentnotary.core.model.HumanApproval approval = new com.agentnotary.core.model.HumanApproval(
+                "apr-1", "cfo-jane", NOW.minusSeconds(60), null, "mandate-test", 1, "vendor-a", 4_000L, "USD");
+
+        java.util.Set<String> gradesSeen = new java.util.TreeSet<>();
+        int combinations = 0;
+        for (RailConfirmation rail : java.util.Arrays.asList(null, matching, contradicting, blankId)) {
+            for (com.agentnotary.core.model.HumanApproval appr : java.util.Arrays.asList(null, approval)) {
+                for (boolean approvalFirstUse : new boolean[] {true, false}) {
+                    for (boolean railFirstUse : new boolean[] {true, false}) {
+                        for (java.time.Instant railTs : java.util.Arrays.asList(null, NOW,
+                                NOW.minusSeconds(60L * 24 * 3600))) {
+                            ActaRecord acta = ActaBuilder.build("acta-t8", NOW, railTs, mandate, event, rail,
+                                    appr, 4_000L, TestFixtures.ledgerEffect(100_000L, 4_000L),
+                                    InvariantVerifier.DEFAULT_MAX_TIMESTAMP_SKEW_SECONDS,
+                                    ActaCanonical.GENESIS_HASH, 1L, signer, approvalFirstUse, railFirstUse);
+                            combinations++;
+                            gradesSeen.add(acta.evidenceGrade());
+                            assertNotEquals("SIGNED", acta.evidenceGrade(),
+                                    "no input may produce SIGNED: rail=" + rail + " approval=" + appr
+                                            + " approvalFirstUse=" + approvalFirstUse
+                                            + " railFirstUse=" + railFirstUse + " railTs=" + railTs);
+                        }
+                    }
+                }
+            }
+        }
+
+        assertEquals(96, combinations, "the matrix must actually have run");
+        assertEquals(java.util.Set.of("ATTESTED", "DECLARED"), gradesSeen,
+                "both REACHABLE grades must occur, so this test cannot pass by the grade being pinned");
     }
 
     /** Case RM-2. Measured at bc953dd: a rail confirmation with {@code railTransactionId = ""} PASSED

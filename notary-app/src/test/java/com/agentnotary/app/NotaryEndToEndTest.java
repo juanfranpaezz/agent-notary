@@ -95,8 +95,12 @@ class NotaryEndToEndTest {
                 10_000L, 25_000L, Set.of("USD"), Set.of(), Set.of(), null, 100_000L);
         Mandate v1 = rest.postForObject(baseUrl() + "/api/mandates", v1Request, Mandate.class);
 
+        // FIXTURE CHANGED 2026-09-17 20:25 (open item O7), not an assertion change: an AMENDMENT's
+        // validFrom is now null = "effective at the amendment instant". The hard-coded 2026-01-01 value
+        // is a BACKDATED amendment, which amend() now refuses by name (MANDATE_AMENDMENT_BACKDATED,
+        // HTTP 400) because it would close v1 eight months in the past and overlap the two versions.
         MandateRequest v2Request = new MandateRequest("acme-corp", "agent-008",
-                Instant.parse("2026-01-01T00:00:00Z"), Instant.parse("2027-01-01T00:00:00Z"),
+                null, Instant.parse("2027-01-01T00:00:00Z"),
                 20_000L, 25_000L, Set.of("USD"), Set.of(), Set.of(), null, 100_000L);
         Mandate v2 = rest.postForObject(baseUrl() + "/api/mandates/" + v1.mandateId() + "/amend", v2Request, Mandate.class);
 

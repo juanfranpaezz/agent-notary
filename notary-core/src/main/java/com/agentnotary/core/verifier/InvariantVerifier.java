@@ -28,6 +28,34 @@ public final class InvariantVerifier {
     public static final String RAIL_MATCH = "RAIL_MATCH";
     public static final String CHAIN_CONTINUITY = "CHAIN_CONTINUITY";
 
+    /**
+     * The rule name a FRESHLY BUILT acta carries in place of {@link #CHAIN_CONTINUITY} (open item O8 of
+     * the 2026-09-17 17:10 independent verification).
+     *
+     * <p>Beta-1 and the v2 format stored a {@code CHAIN_CONTINUITY} verdict with {@code pass=true} on
+     * every acta, whose detail said in words that no chain check had been performed. A human reading the
+     * detail was not fooled; a MACHINE was, because {@code ActaRecord.allPass()} - and any integration
+     * that computes "all six invariants passed" by ANDing {@code verdicts[].pass} - read {@code true}
+     * for a check that never ran. Renaming the stored verdict makes that machine-detectable without
+     * flipping an honest acta to {@code allPass=false}: an integration that checks for the SIX canonical
+     * rule names now finds {@code CHAIN_CONTINUITY} ABSENT and has to go and get it
+     * ({@code ChainAuditor.audit} server-side, or the offline verifier with the preceding acta).
+     *
+     * <p>The offline verifier and the chain auditor still emit a REAL, recomputed
+     * {@link #CHAIN_CONTINUITY} verdict, so the name only ever appears on a check that was performed.
+     */
+    public static final String CHAIN_CONTINUITY_UNVERIFIED = "CHAIN_CONTINUITY_UNVERIFIED";
+
+    /** The six canonical invariant rule names, in ACTA-SPEC-v0.md section 4 order. Public so a consumer
+     *  can enumerate what a FULLY verified acta must contain rather than trusting a boolean AND. */
+    public static final java.util.List<String> CANONICAL_RULES = java.util.List.of(
+            MONEY_CONSERVATION, NO_OVERDRAFT, MANDATE_RESPECTED, APPROVAL_VALID, RAIL_MATCH, CHAIN_CONTINUITY);
+
+    /** Largest plausible gap between the rail's own confirmation timestamp and the action it claims to
+     *  settle (RM-6 / open item O9). Deliberately generous: rails batch and back-date, so this is a
+     *  gross-implausibility guard, not a latency budget. */
+    public static final long MAX_RAIL_TIMESTAMP_GAP_SECONDS = Duration.ofDays(7).toSeconds();
+
     private InvariantVerifier() {
     }
 
@@ -39,9 +67,51 @@ public final class InvariantVerifier {
      * <p>FIXED 2026-09-17 (independent verification, defects MR-6 and OD-7). Measured on beta-1: with
      * {@code scammer-x} on the deny list, paying {@code Scammer-X} and {@code " scammer-x"} both PASSED,
      * and one principal spelled two ways got two independent shadow balances.
+     *
+     * <p><b>HARDENED 2026-09-17 20:25 (open item O3, attack N1a/N1b).</b> {@code String.trim()} strips
+     * only characters {@code <= U+0020}, so with {@code scammer-x} on the deny list an NBSP-padded
+     * ({@code U+00A0}), ideographic-space-padded ({@code U+3000}) or zero-width-space-suffixed
+     * ({@code U+200B}) spelling of the SAME entity measured {@code allPass=true} on the hardened beta-1
+     * tree. Three further spellings (fullwidth {@code ｓｃａｍｍｅｒ-ｘ}, the {@code U+2010} hyphen, and a
+     * Cyrillic homoglyph) also passed and the verifier ABSTAINED on them because ACTA-SPEC pinned no
+     * normal form. The normal form is now pinned, here and in the ACTA-SPEC addendum of 2026-09-17:
+     *
+     * <ol>
+     *   <li><b>NFKC</b> compatibility composition - folds fullwidth {@code ｓｃａｍｍｅｒ-ｘ} onto
+     *       {@code scammer-x} and the ideographic space onto a plain space;</li>
+     *   <li><b>strip every Unicode whitespace and format character</b> - {@code Character.isWhitespace},
+     *       {@code Character.isSpaceChar} (which covers NBSP {@code U+00A0} and {@code U+2007}, neither
+     *       of which {@code isWhitespace} reports) and general category {@code Cf} (which covers
+     *       {@code U+200B..U+200F}, {@code U+2060} and {@code U+FEFF});</li>
+     *   <li><b>case-fold</b> with {@code Locale.ROOT}.</li>
+     * </ol>
+     *
+     * <p>DELIBERATELY NOT folded, and therefore still two different identifiers: the {@code U+2010}
+     * HYPHEN vs the ASCII {@code U+002D} HYPHEN-MINUS (NFKC does not unify them), and Cyrillic
+     * {@code х} vs Latin {@code x} (a homoglyph, not a compatibility equivalent). Collapsing homoglyphs
+     * is a confusable-skeleton problem, not a normalisation one; doing it here would silently merge two
+     * genuinely distinct legal entities. It stays an OPEN item and is disclosed in README Limits.
      */
     public static String normalizeId(String id) {
-        return id == null ? null : id.trim().toLowerCase(Locale.ROOT);
+        if (id == null) {
+            return null;
+        }
+        String nfkc = java.text.Normalizer.normalize(id, java.text.Normalizer.Form.NFKC);
+        StringBuilder sb = new StringBuilder(nfkc.length());
+        nfkc.codePoints().forEach(cp -> {
+            if (!isStrippable(cp)) {
+                sb.appendCodePoint(cp);
+            }
+        });
+        return sb.toString().toLowerCase(Locale.ROOT);
+    }
+
+    /** Package-visible so a test can fire it on BOTH sides (a character that is stripped and one that is
+     *  kept) instead of only observing the stripping branch. */
+    static boolean isStrippable(int codePoint) {
+        return Character.isWhitespace(codePoint)
+                || Character.isSpaceChar(codePoint)
+                || Character.getType(codePoint) == Character.FORMAT;
     }
 
     private static Set<String> normalizeAll(Set<String> ids) {
@@ -75,17 +145,17 @@ public final class InvariantVerifier {
      */
     public static Verdict moneyConservation(long debitTotalMinor, long creditTotalMinor, long declaredAmountMinor) {
         if (debitTotalMinor != creditTotalMinor) {
-            return Verdict.fail(MONEY_CONSERVATION,
+            return Verdict.fail(MONEY_CONSERVATION, "DEBIT_CREDIT_MISMATCH",
                     "DEBIT_CREDIT_MISMATCH: debit total " + debitTotalMinor + " != credit total " + creditTotalMinor);
         }
         long expectedMovement = Math.max(declaredAmountMinor, 0L);
         if (debitTotalMinor != expectedMovement) {
-            return Verdict.fail(MONEY_CONSERVATION,
+            return Verdict.fail(MONEY_CONSERVATION, "LEDGER_EFFECT_NOT_BOUND_TO_ACTION",
                     "LEDGER_EFFECT_NOT_BOUND_TO_ACTION: the action declares amountMinor " + declaredAmountMinor
                             + " but this record's ledger effect moves " + debitTotalMinor
                             + " (expected " + expectedMovement + ")");
         }
-        return Verdict.pass(MONEY_CONSERVATION,
+        return Verdict.pass(MONEY_CONSERVATION, "MONEY_CONSERVED",
                 "debit total == credit total == the declared amount == " + debitTotalMinor);
     }
 
@@ -98,10 +168,10 @@ public final class InvariantVerifier {
     @Deprecated
     public static Verdict moneyConservation(long debitTotalMinor, long creditTotalMinor) {
         if (debitTotalMinor != creditTotalMinor) {
-            return Verdict.fail(MONEY_CONSERVATION,
+            return Verdict.fail(MONEY_CONSERVATION, "DEBIT_CREDIT_MISMATCH",
                     "DEBIT_CREDIT_MISMATCH: debit total " + debitTotalMinor + " != credit total " + creditTotalMinor);
         }
-        return Verdict.pass(MONEY_CONSERVATION, "debit total == credit total == " + debitTotalMinor);
+        return Verdict.pass(MONEY_CONSERVATION, "MONEY_CONSERVED", "debit total == credit total == " + debitTotalMinor);
     }
 
     /**
@@ -120,18 +190,18 @@ public final class InvariantVerifier {
         boolean debitNegative = debitAccountPostBalanceMinor < 0;
         boolean creditNegative = creditAccountPostBalanceMinor < 0;
         if (debitNegative && creditNegative) {
-            return Verdict.fail(NO_OVERDRAFT, "OVERDRAFT: BOTH legs negative (debit post-balance "
+            return Verdict.fail(NO_OVERDRAFT, "OVERDRAFT", "OVERDRAFT: BOTH legs negative (debit post-balance "
                     + debitAccountPostBalanceMinor + ", credit post-balance " + creditAccountPostBalanceMinor + ")");
         }
         if (debitNegative) {
-            return Verdict.fail(NO_OVERDRAFT,
+            return Verdict.fail(NO_OVERDRAFT, "OVERDRAFT",
                     "OVERDRAFT: debit account post-balance " + debitAccountPostBalanceMinor + " < 0");
         }
         if (creditNegative) {
-            return Verdict.fail(NO_OVERDRAFT,
+            return Verdict.fail(NO_OVERDRAFT, "OVERDRAFT",
                     "OVERDRAFT: credit account post-balance " + creditAccountPostBalanceMinor + " < 0");
         }
-        return Verdict.pass(NO_OVERDRAFT, "debit post-balance " + debitAccountPostBalanceMinor
+        return Verdict.pass(NO_OVERDRAFT, "NO_OVERDRAFT_OK", "debit post-balance " + debitAccountPostBalanceMinor
                 + " and credit post-balance " + creditAccountPostBalanceMinor + " both >= 0");
     }
 
@@ -175,56 +245,56 @@ public final class InvariantVerifier {
                                            long cumulativeDayTotalMinorIncludingThis, Instant receivedAt,
                                            long maxTimestampSkewSeconds) {
         if (mandate == null) {
-            return Verdict.fail(MANDATE_RESPECTED,
+            return Verdict.fail(MANDATE_RESPECTED, "MANDATE_VERSION_UNKNOWN",
                     "MANDATE_VERSION_UNKNOWN: the referenced mandate id/version is not registered");
         }
         if (event.amountMinor() <= 0) {
-            return Verdict.fail(MANDATE_RESPECTED,
+            return Verdict.fail(MANDATE_RESPECTED, "INVALID_AMOUNT",
                     "INVALID_AMOUNT: amountMinor must be positive, got " + event.amountMinor());
         }
         long skewSeconds = Duration.between(event.occurredAt(), receivedAt).abs().getSeconds();
         if (skewSeconds > maxTimestampSkewSeconds) {
-            return Verdict.fail(MANDATE_RESPECTED,
+            return Verdict.fail(MANDATE_RESPECTED, "TIMESTAMP_SKEW",
                     "TIMESTAMP_SKEW: claimed occurredAt " + event.occurredAt() + " is " + skewSeconds
                             + "s away from the notary's receivedAt " + receivedAt
                             + " (max allowed " + maxTimestampSkewSeconds + "s)");
         }
         if (receivedAt.isBefore(mandate.validFrom())) {
-            return Verdict.fail(MANDATE_RESPECTED,
+            return Verdict.fail(MANDATE_RESPECTED, "MANDATE_NOT_YET_VALID",
                     "MANDATE_NOT_YET_VALID: action received at " + receivedAt + " (claimed occurredAt "
                             + event.occurredAt() + ") is before validFrom " + mandate.validFrom());
         }
         if (!receivedAt.isBefore(mandate.validUntil())) {
-            return Verdict.fail(MANDATE_RESPECTED,
+            return Verdict.fail(MANDATE_RESPECTED, "MANDATE_EXPIRED",
                     "MANDATE_EXPIRED: action received at " + receivedAt + " (claimed occurredAt "
                             + event.occurredAt() + ") is at or after validUntil " + mandate.validUntil());
         }
         if (!mandate.allowedCurrencies().contains(event.currency())) {
-            return Verdict.fail(MANDATE_RESPECTED,
+            return Verdict.fail(MANDATE_RESPECTED, "CURRENCY_NOT_ALLOWED",
                     "CURRENCY_NOT_ALLOWED: " + event.currency() + " not in " + mandate.allowedCurrencies());
         }
         String counterparty = normalizeId(event.counterpartyId());
         if (normalizeAll(mandate.counterpartyDenyList()).contains(counterparty)) {
-            return Verdict.fail(MANDATE_RESPECTED,
+            return Verdict.fail(MANDATE_RESPECTED, "COUNTERPARTY_DENIED",
                     "COUNTERPARTY_DENIED: " + event.counterpartyId() + " (normalised to " + counterparty
                             + ") is on the deny list");
         }
         if (!mandate.counterpartyAllowList().isEmpty()
                 && !normalizeAll(mandate.counterpartyAllowList()).contains(counterparty)) {
-            return Verdict.fail(MANDATE_RESPECTED,
+            return Verdict.fail(MANDATE_RESPECTED, "COUNTERPARTY_NOT_ALLOWLISTED",
                     "COUNTERPARTY_NOT_ALLOWLISTED: " + event.counterpartyId() + " not in " + mandate.counterpartyAllowList());
         }
         if (event.amountMinor() > mandate.perTransactionMaxMinor()) {
-            return Verdict.fail(MANDATE_RESPECTED,
+            return Verdict.fail(MANDATE_RESPECTED, "PER_TRANSACTION_MAX_EXCEEDED",
                     "PER_TRANSACTION_MAX_EXCEEDED: amount " + event.amountMinor()
                             + " > limit " + mandate.perTransactionMaxMinor());
         }
         if (cumulativeDayTotalMinorIncludingThis > mandate.perDayMaxMinor()) {
-            return Verdict.fail(MANDATE_RESPECTED,
+            return Verdict.fail(MANDATE_RESPECTED, "PER_DAY_MAX_EXCEEDED",
                     "PER_DAY_MAX_EXCEEDED: day total " + cumulativeDayTotalMinorIncludingThis
                             + " > limit " + mandate.perDayMaxMinor());
         }
-        return Verdict.pass(MANDATE_RESPECTED,
+        return Verdict.pass(MANDATE_RESPECTED, "MANDATE_RESPECTED_OK",
                 "amount, currency, counterparty, validity window and per-day cadence all within mandate "
                         + mandate.mandateId() + " v" + mandate.version());
     }
@@ -263,29 +333,48 @@ public final class InvariantVerifier {
      * id is accepted, and there is still no cryptographic approver signature. That is the remainder of
      * AV-3 (ranked item 18 of the 2026-09-17 verification report); it is disclosed in README Limits.
      *
+     * <p><b>HARDENED 2026-09-17 20:25 (open item O4, attack N4).</b> Approval timing was anchored ONLY
+     * to the CLIENT-supplied {@code occurredAt}. Measured on the hardened beta-1 tree: an approval
+     * stamped {@code receivedAt + 1 h} on an action stamped {@code receivedAt + 2 h} (both inside the
+     * 24 h skew window) produced {@code allPass=true} - a human approval dated in the FUTURE of the
+     * notary's own clock, i.e. an approval that demonstrably had not happened when the notary witnessed
+     * the action. The approval instant is now ALSO compared against the notary's own {@code receivedAt}
+     * ({@code APPROVAL_AFTER_RECEIPT}), which the client cannot move.
+     *
      * @param approvalFirstUse the notary's own observation that this {@code approvalId} had not been
      *        witnessed before. An offline verifier cannot re-derive this, so it is recorded on the acta
      *        and covered by the signature; callers with no replay knowledge use the 3-arg overload.
+     * @param receivedAtOrNull the notary's OWN clock reading at ingest. When {@code null} the
+     *        notary-clock check is SKIPPED and the verdict says so in its detail - a caller that has no
+     *        independently-sourced receive time must not silently get a weaker check that reads the
+     *        same. Real ingest and the offline verifier both supply it.
      */
     public static Verdict approvalPresentWhenRequired(MandateSnapshot mandate, ActionEventCore event,
                                                       HumanApproval approvalOrNull, boolean approvalFirstUse) {
+        return approvalPresentWhenRequired(mandate, event, approvalOrNull, approvalFirstUse, null);
+    }
+
+    public static Verdict approvalPresentWhenRequired(MandateSnapshot mandate, ActionEventCore event,
+                                                      HumanApproval approvalOrNull, boolean approvalFirstUse,
+                                                      Instant receivedAtOrNull) {
         boolean required = mandate != null && mandate.approvalRequiredThresholdMinor() != null
                 && event.amountMinor() >= mandate.approvalRequiredThresholdMinor();
         if (!required) {
-            return Verdict.pass(APPROVAL_VALID, "no approval required for this amount under the mandate");
+            return Verdict.pass(APPROVAL_VALID, "APPROVAL_NOT_REQUIRED",
+                    "no approval required for this amount under the mandate");
         }
         if (approvalOrNull == null) {
-            return Verdict.fail(APPROVAL_VALID,
+            return Verdict.fail(APPROVAL_VALID, "APPROVAL_MISSING",
                     "APPROVAL_MISSING: amount " + event.amountMinor() + " requires human approval "
                             + "(threshold " + mandate.approvalRequiredThresholdMinor() + ") but none was supplied");
         }
         if (isBlank(approvalOrNull.approvalId())) {
-            return Verdict.fail(APPROVAL_VALID,
+            return Verdict.fail(APPROVAL_VALID, "APPROVAL_ID_MISSING",
                     "APPROVAL_ID_MISSING: an approval must carry a non-blank, single-use approvalId; an "
                             + "unidentified approval cannot be tracked as spent and could be replayed");
         }
         if (isBlank(approvalOrNull.approverId())) {
-            return Verdict.fail(APPROVAL_VALID,
+            return Verdict.fail(APPROVAL_VALID, "APPROVAL_APPROVER_UNIDENTIFIED",
                     "APPROVAL_APPROVER_UNIDENTIFIED: the approval names no approver");
         }
         StringBuilder mismatches = new StringBuilder();
@@ -306,35 +395,48 @@ public final class InvariantVerifier {
                     .append(" != ").append(event.currency()).append("; ");
         }
         if (mismatches.length() > 0) {
-            return Verdict.fail(APPROVAL_VALID, "APPROVAL_MISMATCH: this approval was issued for a "
+            return Verdict.fail(APPROVAL_VALID, "APPROVAL_MISMATCH", "APPROVAL_MISMATCH: this approval was issued for a "
                     + "different action (" + mismatches + ")");
         }
         if (!approvalFirstUse) {
-            return Verdict.fail(APPROVAL_VALID,
+            return Verdict.fail(APPROVAL_VALID, "APPROVAL_REPLAYED",
                     "APPROVAL_REPLAYED: approval " + approvalOrNull.approvalId() + " was already used to "
                             + "authorize an earlier action; one human approval authorizes one action");
         }
         if (approvalOrNull.approvedAt().isAfter(event.occurredAt())) {
-            return Verdict.fail(APPROVAL_VALID,
+            return Verdict.fail(APPROVAL_VALID, "APPROVAL_AFTER_ACTION",
                     "APPROVAL_AFTER_ACTION: approved at " + approvalOrNull.approvedAt()
                             + " is after the action at " + event.occurredAt());
         }
         if (approvalOrNull.validUntil() != null && approvalOrNull.validUntil().isBefore(event.occurredAt())) {
-            return Verdict.fail(APPROVAL_VALID,
+            return Verdict.fail(APPROVAL_VALID, "APPROVAL_EXPIRED",
                     "APPROVAL_EXPIRED: valid until " + approvalOrNull.validUntil()
                             + " but the action occurred at " + event.occurredAt());
         }
-        return Verdict.pass(APPROVAL_VALID,
+        // O4 / attack N4: occurredAt is client-controlled, so "approved before the action" is a check the
+        // client can satisfy by moving the action. receivedAt is the notary's own clock and cannot be
+        // moved: an approval dated after it had, at the moment the notary witnessed the action, not
+        // happened yet.
+        if (receivedAtOrNull != null && approvalOrNull.approvedAt().isAfter(receivedAtOrNull)) {
+            return Verdict.fail(APPROVAL_VALID, "APPROVAL_AFTER_RECEIPT",
+                    "APPROVAL_AFTER_RECEIPT: approved at " + approvalOrNull.approvedAt()
+                            + " is after the notary received the action at " + receivedAtOrNull
+                            + "; a human approval cannot be dated in the future of the notary clock");
+        }
+        return Verdict.pass(APPROVAL_VALID, "APPROVAL_VALID_OK",
                 "approval " + approvalOrNull.approvalId() + " by " + approvalOrNull.approverId() + " at "
-                        + approvalOrNull.approvedAt() + " is present, first-use and within window");
+                        + approvalOrNull.approvedAt() + " is present, first-use and within window"
+                        + (receivedAtOrNull != null
+                                ? "; approval instant is at or before the notary's receivedAt " + receivedAtOrNull
+                                : "; NOT anchored to a notary receivedAt (none was supplied by this caller)"));
     }
 
     /** Convenience overload for callers with no replay knowledge (pure unit checks). Treats the approval
      *  as a first use, so it CANNOT report {@code APPROVAL_REPLAYED}; the ingest path
-     *  ({@code ActaStore}) must use the 4-arg form. */
+     *  ({@code ActaStore}) must use the 5-arg form. */
     public static Verdict approvalPresentWhenRequired(MandateSnapshot mandate, ActionEventCore event,
                                                       HumanApproval approvalOrNull) {
-        return approvalPresentWhenRequired(mandate, event, approvalOrNull, true);
+        return approvalPresentWhenRequired(mandate, event, approvalOrNull, true, null);
     }
 
     /**
@@ -348,45 +450,76 @@ public final class InvariantVerifier {
      * a byte-identical action submitted twice produced two actas and debited the principal twice - one
      * economic action must produce one record.
      *
+     * <p><b>HARDENED 2026-09-17 20:25 (open item O9, defect RM-6).</b> The rail's own timestamp was
+     * carried on the acta and NEVER CHECKED: a rail confirmation stamped 60 days before the action it
+     * claims to settle still passed {@code RAIL_MATCH} and still bought evidence grade {@code ATTESTED}.
+     * A gap larger than {@link #MAX_RAIL_TIMESTAMP_GAP_SECONDS} in EITHER direction now fails
+     * {@code RAIL_TIMESTAMP_IMPLAUSIBLE}. The window is deliberately wide (7 days): rails batch and
+     * back-date, so this is a gross-implausibility guard, not a latency budget - it is the difference
+     * between "settled the next business day" and "settled two months before the agent decided".
+     *
      * @param railTransactionFirstUse the notary's own observation that this rail transaction id had not
      *        been witnessed before; recorded on the acta and signed, because an offline verifier holding
      *        a single file cannot re-derive it.
+     * @param railTimestampOrNull the rail's OWN timestamp for the confirmation, when the rail supplies
+     *        one. {@code null} means the rail gave no timestamp; that is not a failure (most rails do
+     *        not), and the verdict says so rather than silently skipping a check that reads as performed.
      */
     public static Verdict railMatch(ActionEventCore event, RailConfirmation confirmationOrNull,
                                     boolean railTransactionFirstUse) {
+        return railMatch(event, confirmationOrNull, railTransactionFirstUse, null);
+    }
+
+    public static Verdict railMatch(ActionEventCore event, RailConfirmation confirmationOrNull,
+                                    boolean railTransactionFirstUse, Instant railTimestampOrNull) {
         if (confirmationOrNull == null) {
-            return Verdict.pass(RAIL_MATCH, "no rail confirmation supplied yet (evidence grade DECLARED)");
+            return Verdict.pass(RAIL_MATCH, "RAIL_CONFIRMATION_ABSENT",
+                    "no rail confirmation supplied yet (evidence grade DECLARED)");
         }
         if (isBlank(confirmationOrNull.railTransactionId())) {
-            return Verdict.fail(RAIL_MATCH,
+            return Verdict.fail(RAIL_MATCH, "RAIL_TRANSACTION_ID_MISSING",
                     "RAIL_TRANSACTION_ID_MISSING: a rail confirmation with a blank transaction id proves "
                             + "nothing and must not raise the evidence grade");
         }
         if (confirmationOrNull.amountMinor() != event.amountMinor()) {
-            return Verdict.fail(RAIL_MATCH,
+            return Verdict.fail(RAIL_MATCH, "RAIL_AMOUNT_MISMATCH",
                     "RAIL_AMOUNT_MISMATCH: intent " + event.amountMinor() + " vs rail " + confirmationOrNull.amountMinor());
         }
         if (!confirmationOrNull.currency().equals(event.currency())) {
-            return Verdict.fail(RAIL_MATCH,
+            return Verdict.fail(RAIL_MATCH, "RAIL_CURRENCY_MISMATCH",
                     "RAIL_CURRENCY_MISMATCH: intent " + event.currency() + " vs rail " + confirmationOrNull.currency());
         }
         if (!equalIds(confirmationOrNull.counterpartyId(), event.counterpartyId())) {
-            return Verdict.fail(RAIL_MATCH,
+            return Verdict.fail(RAIL_MATCH, "RAIL_COUNTERPARTY_MISMATCH",
                     "RAIL_COUNTERPARTY_MISMATCH: intent " + event.counterpartyId() + " vs rail " + confirmationOrNull.counterpartyId());
         }
         if (!railTransactionFirstUse) {
-            return Verdict.fail(RAIL_MATCH,
+            return Verdict.fail(RAIL_MATCH, "RAIL_TRANSACTION_REPLAYED",
                     "RAIL_TRANSACTION_REPLAYED: rail transaction " + confirmationOrNull.railTransactionId()
                             + " has already settled another acta; one rail transaction settles one action");
         }
-        return Verdict.pass(RAIL_MATCH, "rail confirmation " + confirmationOrNull.railTransactionId()
-                + " matches the intent and is unused (evidence grade ATTESTED)");
+        if (railTimestampOrNull != null) {
+            long gapSeconds = Duration.between(event.occurredAt(), railTimestampOrNull).abs().getSeconds();
+            if (gapSeconds > MAX_RAIL_TIMESTAMP_GAP_SECONDS) {
+                return Verdict.fail(RAIL_MATCH, "RAIL_TIMESTAMP_IMPLAUSIBLE",
+                        "RAIL_TIMESTAMP_IMPLAUSIBLE: the rail stamps this confirmation at " + railTimestampOrNull
+                                + " but the action it claims to settle occurred at " + event.occurredAt()
+                                + ", a gap of " + gapSeconds + "s (max allowed "
+                                + MAX_RAIL_TIMESTAMP_GAP_SECONDS + "s)");
+            }
+        }
+        return Verdict.pass(RAIL_MATCH, "RAIL_MATCHED", "rail confirmation " + confirmationOrNull.railTransactionId()
+                + " matches the intent and is unused (evidence grade ATTESTED)"
+                + (railTimestampOrNull != null
+                        ? "; rail timestamp " + railTimestampOrNull + " is plausible for an action at "
+                                + event.occurredAt()
+                        : "; the rail supplied NO timestamp, so the settlement instant is UNCHECKED"));
     }
 
     /** Convenience overload for callers with no replay knowledge. Treats the rail transaction as a first
      *  use, so it CANNOT report {@code RAIL_TRANSACTION_REPLAYED}. */
     public static Verdict railMatch(ActionEventCore event, RailConfirmation confirmationOrNull) {
-        return railMatch(event, confirmationOrNull, true);
+        return railMatch(event, confirmationOrNull, true, null);
     }
 
     /**
@@ -406,16 +539,16 @@ public final class InvariantVerifier {
     public static Verdict chainContinuity(String expectedPreviousHash, String declaredPreviousHash,
                                           String declaredHashOrNull, String recomputedHashOrNull) {
         if (!expectedPreviousHash.equals(declaredPreviousHash)) {
-            return Verdict.fail(CHAIN_CONTINUITY,
+            return Verdict.fail(CHAIN_CONTINUITY, "CHAIN_PREVIOUS_HASH_MISMATCH",
                     "CHAIN_PREVIOUS_HASH_MISMATCH: expected previous hash " + expectedPreviousHash
                             + " but the record declares " + declaredPreviousHash);
         }
         if (declaredHashOrNull != null && !declaredHashOrNull.equals(recomputedHashOrNull)) {
-            return Verdict.fail(CHAIN_CONTINUITY,
+            return Verdict.fail(CHAIN_CONTINUITY, "CHAIN_HASH_TAMPERED",
                     "CHAIN_HASH_TAMPERED: declared hash " + declaredHashOrNull
                             + " but the record's content recomputes to " + recomputedHashOrNull);
         }
-        return Verdict.pass(CHAIN_CONTINUITY, "linked to previous hash " + expectedPreviousHash
+        return Verdict.pass(CHAIN_CONTINUITY, "CHAIN_LINKED", "linked to previous hash " + expectedPreviousHash
                 + (declaredHashOrNull != null ? "; content hash recomputes" : ""));
     }
 
@@ -434,9 +567,15 @@ public final class InvariantVerifier {
      * hardening one. What changed is that its detail can no longer be READ as "the chain was checked".
      * Real chain verification happens in {@code ChainAuditor.audit} (whole log, server-side) and in
      * {@code ActaOfflineVerifier}, which recomputes and REPLACES this marker.
+     *
+     * <p><b>HARDENED 2026-09-17 20:25 (open item O8).</b> The detail was honest but the RULE NAME was
+     * not: a machine reading {@code verdicts[]} still found a rule called {@code CHAIN_CONTINUITY} with
+     * {@code pass=true}. The stored marker now carries the DISTINCT name
+     * {@link #CHAIN_CONTINUITY_UNVERIFIED}, so any consumer that checks for the six names of
+     * {@link #CANONICAL_RULES} finds {@code CHAIN_CONTINUITY} ABSENT and cannot conclude it passed.
      */
     public static Verdict chainUnverifiedAtCreation(String previousHash) {
-        return Verdict.pass(CHAIN_CONTINUITY,
+        return Verdict.pass(CHAIN_CONTINUITY_UNVERIFIED, "UNVERIFIED_AT_CREATION",
                 "UNVERIFIED_AT_CREATION: this record declares previousHash " + previousHash
                         + ", but at sealing time there is no independent source to check it against, so NO "
                         + "chain check was performed here. Verify the link with ChainAuditor.audit "

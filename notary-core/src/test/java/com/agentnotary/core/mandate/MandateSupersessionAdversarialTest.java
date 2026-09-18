@@ -32,8 +32,21 @@ import org.junit.jupiter.api.Test;
  */
 class MandateSupersessionAdversarialTest {
 
+    /**
+     * FIXTURE CHANGED 2026-09-17 20:25 (open item O7): {@code validFrom} moved from the hard-coded past
+     * instant {@code 2026-01-01T00:00:00Z} to {@code null} = "effective at the instant this request is
+     * processed". A FIXTURE change, not an assertion change - every assertion in this file is untouched.
+     *
+     * <p>This file's whole subject is that a superseded version must stop authorising. {@code amend} now
+     * closes the prior version at the NEW version's {@code validFrom} and refuses a backdated one, so a
+     * hard-coded 2026-01-01 {@code validFrom} is now - correctly - refused as
+     * {@code MANDATE_AMENDMENT_BACKDATED}: it would have closed v1 eight months in the PAST, which is the
+     * window-overlap defect (attack N5) these tests exist to keep out. Side effect on FORM 3, worth
+     * naming: the same-tick race is now closed DETERMINISTICALLY rather than probabilistically, because
+     * v1 closes exactly at the amendment instant and the notary's clock reading can never precede it.
+     */
     private static MandateRequest request(long perTxMax, long perDayMax) {
-        return new MandateRequest("acme-corp", "agent-007", Instant.parse("2026-01-01T00:00:00Z"),
+        return new MandateRequest("acme-corp", "agent-007", null,
                 Instant.parse("2027-01-01T00:00:00Z"), perTxMax, perDayMax, Set.of("USD"), Set.of(), Set.of(),
                 null, 100_000L);
     }

@@ -26,15 +26,37 @@ public class MandateController {
     @PostMapping("/api/mandates")
     @ResponseStatus(HttpStatus.CREATED)
     public Mandate register(@RequestBody MandateRequest request) {
+        refuseIfPrincipalLooksLikePersonalData(request);
         return registry.register(request);
     }
 
+    /**
+     * @throws ResponseStatusException {@code 400} when the amendment is BACKDATED (open item O7). It has
+     *         to be a 400 and not a 500: a backdated amendment is a client mistake with a named,
+     *         actionable reason, and a 500 would tell an integrator the notary is broken. Before
+     *         2026-09-17 20:25 a backdated amendment was silently ACCEPTED and produced two mandate
+     *         versions valid at once.
+     */
     @PostMapping("/api/mandates/{mandateId}/amend")
     public Mandate amend(@PathVariable String mandateId, @RequestBody MandateRequest request) {
+        refuseIfPrincipalLooksLikePersonalData(request);
         try {
             return registry.amend(mandateId, request);
         } catch (java.util.NoSuchElementException e) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, e.getMessage());
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+    }
+
+    /** PRIVACY-DESIGN change C2 / ACTION A9, applied at REGISTRATION as well as at ingest: a principal id
+     *  that is really an e-mail, an IBAN or a card number would otherwise be copied into the ledger
+     *  account key of every acta that mandate ever governs. */
+    private static void refuseIfPrincipalLooksLikePersonalData(MandateRequest request) {
+        String reason = com.agentnotary.app.ingest.IdentifierPrivacyGuard
+                .refusalReasonOrNull("principalId", request.principalId());
+        if (reason != null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, reason);
         }
     }
 

@@ -30,9 +30,13 @@ public final class LedgerBook {
         return balancesMinor.getOrDefault(accountId, 0L);
     }
 
-    /** Posts one double-entry movement and returns the resulting {@link LedgerEffect} with pre/post balances. */
-    public synchronized LedgerEffect post(String debitAccountId, String creditAccountId, long amountMinor,
-                                          String currency, Instant postedAt) {
+    /** Posts one double-entry movement and returns the resulting {@link LedgerEffect} with pre/post
+     *  balances. The composed {@code scope:idRef:currency} string remains the balance-map key, so the
+     *  2026-09-17 identity change is naming only - no account identity moved. */
+    public synchronized LedgerEffect post(LedgerAccountRef debitAccount, LedgerAccountRef creditAccount,
+                                          long amountMinor, String currency, Instant postedAt) {
+        String debitAccountId = debitAccount.accountId();
+        String creditAccountId = creditAccount.accountId();
         long debitPre = balancesMinor.getOrDefault(debitAccountId, 0L);
         long creditPre = balancesMinor.getOrDefault(creditAccountId, 0L);
         long debitPost = debitPre - amountMinor;
@@ -41,7 +45,16 @@ public final class LedgerBook {
         balancesMinor.put(creditAccountId, creditPost);
         postings.add(new Posting(nextSeq++, debitAccountId, creditAccountId, amountMinor, currency,
                 debitPre, debitPost, creditPre, creditPost, postedAt));
-        return new LedgerEffect(debitAccountId, creditAccountId, debitPre, debitPost, creditPre, creditPost);
+        return new LedgerEffect(debitAccount, creditAccount, debitPre, debitPost, creditPre, creditPost);
+    }
+
+    /** Legacy-shaped overload taking the composed string ids (parsed through
+     *  {@link LedgerAccountRef#parse}), so callers and fixtures that still hold the v2 string form do
+     *  not all have to move in the same change. */
+    public synchronized LedgerEffect post(String debitAccountId, String creditAccountId, long amountMinor,
+                                          String currency, Instant postedAt) {
+        return post(LedgerAccountRef.parse(debitAccountId), LedgerAccountRef.parse(creditAccountId),
+                amountMinor, currency, postedAt);
     }
 
     public synchronized List<Posting> allPostings() {

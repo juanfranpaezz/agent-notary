@@ -4,6 +4,17 @@ spring:
 
 server:
   port: 8089
+  # LOOPBACK ONLY (PRIVACY-DESIGN-v0 change C1 / ACTION A8, 2026-09-17; finding P-4).
+  # NO ENDPOINT OF THIS SERVICE HAS ANY AUTHENTICATION. There is no spring-boot-starter-security on the
+  # classpath and no filter chain. GET /api/actas returns EVERY acta of every principal; GET
+  # /api/actas/audit-chain returns the whole chain audit; GET /api/mandates/{id} returns the full mandate
+  # including principalId, agentId and openingBalanceMinor. Spring Boot's default binding is 0.0.0.0, so
+  # until this line existed, one unauthenticated request from anywhere on the same network - a cafe wifi,
+  # a client's office LAN during a demo - dumped everything. Beta 2 is local-only by decision, so the
+  # correct control for this window is one line of config plus a test, not an auth stack.
+  # DO NOT change this to 0.0.0.0 to "make the demo reachable". Exposing this build on a network is a
+  # data-protection incident, not a configuration choice.
+  address: 127.0.0.1
 
 agent-notary:
   # Largest allowed |occurredAt - receivedAt| before an action fails MANDATE_RESPECTED with

@@ -1,11 +1,14 @@
 package com.agentnotary.app.acta;
 
 import com.agentnotary.app.ingest.ActionEventRequest;
+import com.agentnotary.app.ingest.IdentifierPrivacyGuard;
+import com.agentnotary.app.ingest.IngestRefusedException;
 import com.agentnotary.app.keys.NotaryKeyManager;
 import com.agentnotary.core.acta.ActaBuilder;
 import com.agentnotary.core.acta.ActaCanonical;
 import com.agentnotary.core.acta.ActaRecord;
 import com.agentnotary.core.chain.ChainAuditor;
+import com.agentnotary.core.ledger.LedgerAccountRef;
 import com.agentnotary.core.ledger.LedgerBook;
 import com.agentnotary.core.ledger.LedgerEffect;
 import com.agentnotary.core.mandate.MandateRegistry;
@@ -85,10 +88,16 @@ public final class ActaStore {
     private final List<ActaRecord> actas = new CopyOnWriteArrayList<>();
     private final Map<String, ActaRecord> byId = new ConcurrentHashMap<>();
     private final Map<String, Long> dayTotalsMinor = new ConcurrentHashMap<>();
-    /** Approval ids already witnessed -> the acta that first used them (AV-2 single use). */
+    /** Approval ids already witnessed -> the acta that first used them (AV-2 single use). The key is
+     *  SCOPED PER PRINCIPAL since 2026-09-17 20:25 (open item O5) - see {@link #approvalNamespaceKey}. */
     private final Map<String, String> approvalIdFirstUsedBy = new ConcurrentHashMap<>();
-    /** Rail transaction ids already witnessed -> the acta that first used them (CC-1 / RM-3). */
+    /** Rail transaction ids already witnessed -> the acta that first used them (CC-1 / RM-3). Deliberately
+     *  GLOBAL, not per principal: a rail transaction id is issued by the RAIL and is globally unique, so
+     *  two principals citing the same one is a genuine double-settlement, not a namespace collision. */
     private final Map<String, String> railTransactionFirstUsedBy = new ConcurrentHashMap<>();
+    /** (principal, clientActionRef) -> the acta that already witnessed it, so a RETRIED submission returns
+     *  the original acta instead of debiting the principal a second time (SDK/MCP interface finding). */
+    private final Map<String, String> actaIdByClientActionRef = new ConcurrentHashMap<>();
     private final AtomicLong chainSeq = new AtomicLong(0);
 
     /** Convenience overload (default 24h skew) for direct instantiation outside Spring, e.g. tests. */
@@ -131,16 +140,83 @@ public final class ActaStore {
     /** The shadow-ledger account key for a principal (OD-7): normalised, so two spellings of one entity
      *  share one floor. Package-visible so a test can fire it both ways directly. */
     static String principalAccountKey(String principalId, String currency) {
-        return "principal:" + InvariantVerifier.normalizeId(principalId) + ":" + currency;
+        return principalAccountRef(principalId, currency).accountId();
+    }
+
+    /** The principal's ledger identity as NAMED FIELDS (PRIVACY-DESIGN change A5). The composed string is
+     *  unchanged, so no balance moved; what changed is that the identity is now readable as a field
+     *  instead of only as a substring. */
+    static LedgerAccountRef principalAccountRef(String principalId, String currency) {
+        return LedgerAccountRef.principal(InvariantVerifier.normalizeId(principalId), currency);
+    }
+
+    static LedgerAccountRef counterpartyAccountRef(String counterpartyId, String currency) {
+        return LedgerAccountRef.counterparty(counterpartyId, currency);
+    }
+
+    /**
+     * The key the single-use approval check is tracked under (open item O5, attack N6).
+     *
+     * <p>Until 2026-09-17 20:25 this was the approval id ALONE, i.e. a GLOBAL namespace across every
+     * tenant of the notary. Measured: tenant A uses {@code approval-1}; tenant B then presents its OWN,
+     * legitimately issued {@code approval-1} on its own mandate and is refused {@code APPROVAL_REPLAYED}.
+     * Approval ids are issued by each principal's own approval system, so collisions are expected and
+     * {@code approval-1} is exactly what a first integration produces - meaning ANY party could burn any
+     * approval id for everyone else, a cross-tenant denial of service. The namespace is the PRINCIPAL,
+     * which is who issues the approval; scoping to the mandate instead would let one principal replay the
+     * same human approval across its own mandates, which is the hole AV-2 closed.
+     */
+    static String approvalNamespaceKey(String principalIdOrNull, String approvalId) {
+        String principal = principalIdOrNull == null ? "UNKNOWN_PRINCIPAL"
+                : InvariantVerifier.normalizeId(principalIdOrNull);
+        return principal + "|" + InvariantVerifier.normalizeId(approvalId);
+    }
+
+    /** The key a client-supplied idempotency reference is tracked under: the principal's namespace, for
+     *  the same reason as {@link #approvalNamespaceKey}. */
+    static String clientActionRefKey(String principalIdOrNull, String clientActionRef) {
+        String principal = principalIdOrNull == null ? "UNKNOWN_PRINCIPAL"
+                : InvariantVerifier.normalizeId(principalIdOrNull);
+        return principal + "|" + InvariantVerifier.normalizeId(clientActionRef);
     }
 
     public synchronized ActaRecord ingest(ActionEventRequest request) {
         Mandate mandateOrNull = mandateRegistry.findVersion(request.mandateId(), request.mandateVersion()).orElse(null);
+
+        // ---- Refusals, ALL of them BEFORE any ledger mutation or day-bucket increment. ----
+        // Witness mode still never refuses an action because a RULE would fail; these refuse inputs that
+        // are not a well-formed action at all. Until 2026-09-17 20:25 a null currency reached
+        // LedgerBook.post, mutated two account balances under an account id containing the literal
+        // "null", and only then threw - leaving the ledger changed and no acta to show for it.
+        requirePresent("currency", request.currency());
+        requirePresent("counterpartyId", request.counterpartyId());
+        requirePresent("actionType", request.actionType());
+        refuseIfIdentifierLooksLikePersonalData("counterpartyId", request.counterpartyId());
+        if (request.humanApproval() != null) {
+            refuseIfIdentifierLooksLikePersonalData("humanApproval.approverId", request.humanApproval().approverId());
+        }
+        if (mandateOrNull != null) {
+            refuseIfIdentifierLooksLikePersonalData("the mandate's principalId", mandateOrNull.principalId());
+        }
+
+        // ---- Idempotency (SDK/MCP interface finding): a RETRY must not become a second payment. ----
+        String principalIdOrNull = mandateOrNull != null ? mandateOrNull.principalId() : null;
+        String clientActionRef = blankToNull(request.clientActionRef());
+        if (clientActionRef != null) {
+            String existing = actaIdByClientActionRef.get(clientActionRefKey(principalIdOrNull, clientActionRef));
+            if (existing != null) {
+                // Return the ORIGINAL acta, byte for byte. No ledger post, no day-bucket increment, no new
+                // chain link - the second request witnessed nothing new.
+                return byId.get(existing);
+            }
+        }
+
         // receivedAt: the notary's OWN clock, captured ONCE and used as the embedded notaryTimestamp, as
         // the authoritative input to the per-day cadence bucket, as the TIMESTAMP_SKEW reference, and
         // (since 2026-09-17, MR-3) as the instant the mandate validity window is evaluated at -- never
-        // derived from anything the caller supplied.
-        Instant receivedAt = Instant.now();
+        // derived from anything the caller supplied. Whole seconds since the v3 bump (PRIVACY-DESIGN A4);
+        // the SAME value is embedded in the acta and used for every rule, so stored == hashed == evaluated.
+        Instant receivedAt = ActaCanonical.toNotarySecond(Instant.now());
         Instant occurredAt = request.occurredAt() != null ? request.occurredAt() : receivedAt;
 
         ActionEventCore event = new ActionEventCore(request.actionType(), request.counterpartyId(),
@@ -162,16 +238,19 @@ public final class ActaStore {
         // is NOT registered as used: it is refused on its own by InvariantVerifier (APPROVAL_ID_MISSING /
         // RAIL_TRANSACTION_ID_MISSING), and registering "" would make every later blank id look replayed
         // for the wrong reason.
-        String approvalKey = approval == null ? null : InvariantVerifier.normalizeId(approval.approvalId());
-        boolean approvalFirstUse = isBlank(approvalKey) || !approvalIdFirstUsedBy.containsKey(approvalKey);
+        String approvalKey = approval == null || isBlank(approval.approvalId()) ? null
+                : approvalNamespaceKey(principalIdOrNull, approval.approvalId());
+        boolean approvalFirstUse = approvalKey == null || !approvalIdFirstUsedBy.containsKey(approvalKey);
         String railKey = railConfirmation == null ? null : InvariantVerifier.normalizeId(railConfirmation.railTransactionId());
         boolean railTransactionFirstUse = isBlank(railKey) || !railTransactionFirstUsedBy.containsKey(railKey);
 
         LedgerEffect ledgerEffect;
         long cumulativeDayTotal;
         if (mandateOrNull != null) {
-            String debitAccount = principalAccountKey(mandateOrNull.principalId(), event.currency());
-            String creditAccount = "counterparty:" + event.counterpartyId() + ":" + event.currency();
+            LedgerAccountRef debitRef = principalAccountRef(mandateOrNull.principalId(), event.currency());
+            LedgerAccountRef creditRef = counterpartyAccountRef(event.counterpartyId(), event.currency());
+            String debitAccount = debitRef.accountId();
+            String creditAccount = creditRef.accountId();
             ledgerBook.openIfAbsent(debitAccount, mandateOrNull.openingBalanceMinor());
             ledgerBook.openIfAbsent(creditAccount, 0L);
 
@@ -185,8 +264,8 @@ public final class ActaStore {
             if (event.amountMinor() > 0) {
                 boolean isRefund = "refund".equalsIgnoreCase(event.actionType());
                 ledgerEffect = isRefund
-                        ? ledgerBook.post(creditAccount, debitAccount, event.amountMinor(), event.currency(), occurredAt)
-                        : ledgerBook.post(debitAccount, creditAccount, event.amountMinor(), event.currency(), occurredAt);
+                        ? ledgerBook.post(creditRef, debitRef, event.amountMinor(), event.currency(), occurredAt)
+                        : ledgerBook.post(debitRef, creditRef, event.amountMinor(), event.currency(), occurredAt);
                 cumulativeDayTotal = dayTotalsMinor.merge(dayKey, event.amountMinor(), ActaStore::saturatingAdd);
             } else {
                 // OD-2 fix: a non-positive amount never reaches the ledger (it would otherwise flip
@@ -196,7 +275,7 @@ public final class ActaStore {
                 // total is read without being mutated by an amount we are refusing to post.
                 long debitBalance = ledgerBook.balanceOf(debitAccount);
                 long creditBalance = ledgerBook.balanceOf(creditAccount);
-                ledgerEffect = new LedgerEffect(debitAccount, creditAccount, debitBalance, debitBalance,
+                ledgerEffect = new LedgerEffect(debitRef, creditRef, debitBalance, debitBalance,
                         creditBalance, creditBalance);
                 cumulativeDayTotal = dayTotalsMinor.getOrDefault(dayKey, 0L);
             }
@@ -207,8 +286,8 @@ public final class ActaStore {
             // MONEY_CONSERVATION is now bound to the declared amount, an unknown-mandate acta with a
             // positive declared amount ALSO fails MONEY_CONSERVATION -- correctly: the record does not
             // account for the money it declares.
-            ledgerEffect = new LedgerEffect("principal:UNKNOWN:" + event.currency(),
-                    "counterparty:" + event.counterpartyId() + ":" + event.currency(), 0L, 0L, 0L, 0L);
+            ledgerEffect = new LedgerEffect(LedgerAccountRef.principal("UNKNOWN", event.currency()),
+                    counterpartyAccountRef(event.counterpartyId(), event.currency()), 0L, 0L, 0L, 0L);
             cumulativeDayTotal = Math.max(event.amountMinor(), 0L);
         }
 
@@ -218,22 +297,54 @@ public final class ActaStore {
         ActaRecord acta = ActaBuilder.build(actaId, receivedAt, request.railTimestamp(),
                 mandateOrNull != null ? mandateOrNull.snapshot() : null, event, railConfirmation, approval,
                 cumulativeDayTotal, ledgerEffect, maxTimestampSkewSeconds, previousHash, seq, signer,
-                approvalFirstUse, railTransactionFirstUse);
+                approvalFirstUse, railTransactionFirstUse,
+                ActaCanonical.newActaSalt(),
+                // EVIDENCE-GRADE-POLICY ACTION A4. This path can only ever produce CLIENT_SUPPLIED, and
+                // that is the honest value: the rail confirmation arrives in the SAME request body as the
+                // intent it is supposed to corroborate. No rail adapter exists yet, so nothing here can
+                // produce NOTARY_FETCHED - stated in the README rather than implied by a constant.
+                ActaCanonical.EVIDENCE_SOURCE_CLIENT_SUPPLIED,
+                clientActionRef);
 
         // Register the ids as witnessed AFTER building, so this acta itself is the first user, and every
         // LATER one carrying the same id is refused. Registration happens whether or not this acta
         // passed: an id that has been seen has been seen, and a failed first attempt must not leave the
         // id free for a second, successful replay.
-        if (!isBlank(approvalKey)) {
+        if (approvalKey != null) {
             approvalIdFirstUsedBy.putIfAbsent(approvalKey, actaId);
         }
         if (!isBlank(railKey)) {
             railTransactionFirstUsedBy.putIfAbsent(railKey, actaId);
         }
+        if (clientActionRef != null) {
+            actaIdByClientActionRef.putIfAbsent(clientActionRefKey(principalIdOrNull, clientActionRef), actaId);
+        }
 
         actas.add(acta);
         byId.put(actaId, acta);
         return acta;
+    }
+
+    /** Refuses a missing mandatory field BEFORE any ledger mutation. */
+    private static void requirePresent(String fieldName, String value) {
+        if (value == null || value.isBlank()) {
+            throw new IngestRefusedException("INGEST_FIELD_MISSING",
+                    "INGEST_FIELD_MISSING: " + fieldName + " is required and was null or blank. Nothing was "
+                            + "posted to the ledger and no acta was emitted. (Before 2026-09-17 20:25 a null "
+                            + "currency reached the ledger, mutated two account balances under an account id "
+                            + "containing the literal \"null\", and only then failed.)");
+        }
+    }
+
+    private static void refuseIfIdentifierLooksLikePersonalData(String fieldName, String value) {
+        String reason = IdentifierPrivacyGuard.refusalReasonOrNull(fieldName, value);
+        if (reason != null) {
+            throw new IngestRefusedException(IdentifierPrivacyGuard.REFUSAL_CODE, reason);
+        }
+    }
+
+    private static String blankToNull(String s) {
+        return s == null || s.isBlank() ? null : s;
     }
 
     public Optional<ActaRecord> find(String actaId) {

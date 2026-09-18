@@ -44,6 +44,16 @@ class ActaStoreAdversarialTest {
                 currencies, Set.of(), Set.of(), null, openingBalanceMinor);
     }
 
+    /** The same request shaped for an AMENDMENT. Since 2026-09-17 20:25 (open item O7) {@code amend}
+     *  refuses a {@code validFrom} earlier than the amendment instant - a backdated amendment is what
+     *  produced the measured 86,399 s window overlap - so an amendment says "effective now" with a null
+     *  {@code validFrom}. Nothing else about the request changes. */
+    private static MandateRequest amendment(String principalId, long perTxMax, long perDayMax,
+                                            Set<String> currencies, long openingBalanceMinor) {
+        return new MandateRequest(principalId, "agent-007", null, WIDE_UNTIL, perTxMax, perDayMax,
+                currencies, Set.of(), Set.of(), null, openingBalanceMinor);
+    }
+
     private static MandateRequest approvalMandate(String principalId, long approvalThreshold) {
         return new MandateRequest(principalId, "agent-007", WIDE_FROM, WIDE_UNTIL, 10_000_000L, 100_000_000L,
                 Set.of("USD"), Set.of(), Set.of(), approvalThreshold, 1_000_000_000L);
@@ -314,7 +324,7 @@ class ActaStoreAdversarialTest {
         MandateRegistry registry = new MandateRegistry();
         ActaStore store = newStore(keyDir, registry);
         Mandate v1 = registry.register(mandate("acme-corp", 100_000L, 100_000L, Set.of("USD"), 10_000_000L));
-        registry.amend(v1.mandateId(), mandate("acme-corp", 5_000L, 5_000L, Set.of("USD"), 10_000_000L));
+        registry.amend(v1.mandateId(), amendment("acme-corp", 5_000L, 5_000L, Set.of("USD"), 10_000_000L));
 
         ActaRecord acta = store.ingest(new ActionEventRequest(v1.mandateId(), 1, "pay", "vendor-a",
                 90_000L, "USD", "rail-ref", "intent-hash", Instant.now().minusSeconds(3600), null, null, null));

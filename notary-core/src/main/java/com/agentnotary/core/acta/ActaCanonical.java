@@ -1,5 +1,6 @@
 package com.agentnotary.core.acta;
 
+import com.agentnotary.core.ledger.LedgerAccountRef;
 import com.agentnotary.core.ledger.LedgerEffect;
 import com.agentnotary.core.model.ActionEventCore;
 import com.agentnotary.core.model.HumanApproval;
@@ -9,66 +10,163 @@ import com.agentnotary.core.verifier.Verdict;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * Deterministic, dependency-free hashing for an acta. Reused pattern: the pipe-joined canonical
- * string + SHA-256 hex approach is lifted from LedgerMind's {@code JournalChainer.entryHash} /
- * {@code sha256Hex} (same author; see
- * {@code C:\me\MCPs finance 1\ledgermind\src\main\java\com\ledgermind\ledger\JournalChainer.java}).
+ * Deterministic, dependency-free hashing for an acta.
  *
  * <p>TWO-LAYER HASH, to avoid a circular dependency between "the hash covers the verdicts" and "the
  * verdicts need the hash" (chain-continuity is one of the six invariants):
  * <ol>
- *   <li>{@code coreHash} = SHA-256 of the record's FACTS ONLY (mandate snapshot, event, rail
- *       confirmation, approval, ledger effect, cumulative day total, plus the sealed attributes
- *       below). Computable before any verdict exists.</li>
+ *   <li>{@code coreHash} = SHA-256 of the record's FACTS ONLY (salt, mandate snapshot, event, rail
+ *       confirmation, approval, ledger effect, cumulative day total, plus the signed attributes below).
+ *       Computable before any verdict exists.</li>
  *   <li>The six verdicts are computed FROM those facts (see {@code ActaBuilder}).</li>
  *   <li>{@code hash} (the sealed, chained, SIGNED hash) = SHA-256 of
- *       {@code previousHash | coreHash | canonicalVerdicts}. This is what gets chained and signed, and
- *       it DOES cover the verdicts: tampering a verdict without re-signing is caught by
- *       {@code InvariantVerifier.chainContinuity} recomputing this value.</li>
+ *       {@code previousHash | coreHash | SHA-256(canonicalVerdicts)}. This is what gets chained and
+ *       signed, and it DOES cover the verdicts.</li>
  * </ol>
  *
- * <p><b>FIXED 2026-09-17 (independent verification 2026-09-17, finding A, the worst one).</b> Three
- * fields an acta DISPLAYS were outside the signed facts: {@code evidenceGrade}, {@code chainSeq} and
- * {@code signatureAlgorithm}. Measured on the shipped {@code acta-verify.jar} against a real
- * demo-produced acta: editing {@code evidenceGrade} from DECLARED to ATTESTED, or {@code chainSeq}
- * from 1 to 7, or {@code signatureAlgorithm} from ML-DSA-65 to RSA-512, each still printed
- * {@code OVERALL: PASS} with exit code 0. A counterparty was being told, by the product's own tool,
- * that an unattested action had been rail-attested. All three now live in {@link SignedAttributes} and
- * are therefore inside {@code coreHash}.
+ * <h2>v3, 2026-09-17 20:25 - why the format moved again</h2>
  *
- * <p><b>FORMAT VERSION.</b> Because the signed byte string changed, an acta produced by the earlier
- * build can no longer be re-hashed by this one. That has to be an explicit REFUSAL with a reason, never
- * a silent re-hash: every acta now declares {@link #ACTA_FORMAT_VERSION}, that version is itself inside
- * the signed facts, and {@code ActaOfflineVerifier} / {@code ChainAuditor} refuse any other value (or a
- * missing one, which is exactly what a pre-2026-09-17 beta-1 acta looks like) with
- * {@code ACTA_FORMAT_UNSUPPORTED}. The signature domain string is bumped in lockstep so a v1 signature
- * can never be replayed onto a v2 message.
+ * <p><b>THE CRITICAL DEFECT (open items O1/O2, attacks N9 and N10).</b> Until v2 the canonical facts were
+ * built by joining unescaped field values with a {@code '|'} character, and sets were joined with
+ * {@code ','} INSIDE one of those pipe-delimited fields. That encoding is NOT UNIQUELY DECODABLE, so two
+ * semantically different actas could produce the identical byte string, the identical {@code coreHash},
+ * the identical sealed hash and therefore the identical signature. The 2026-09-17 17:10 independent
+ * verification MEASURED it end to end: an acta with
+ * {@code railReference="0xREALRAILTX|sha256:AAAA"}, {@code agentIntentHash="sha256:BBBB"} and a rewritten
+ * copy with {@code railReference="0xREALRAILTX"}, {@code agentIntentHash="sha256:AAAA|sha256:BBBB"}
+ * produced coreHash {@code 497eaf8c...} for BOTH, and the shipped {@code acta-verify.jar} printed
+ * {@code TRUST_ANCHOR PASS} (correctly pinned), {@code HASH_INTEGRITY PASS}, {@code SIGNATURE PASS},
+ * {@code OVERALL: PASS}, exit 0, on BOTH files. The same held for a deny list
+ * {@code {"scammer-x","vendor-z"}} versus {@code {"scammer-x,vendor-z"}}: an acta could display a deny
+ * list the principal never signed. The product's central promise - "a signed acta cannot certify
+ * something that did not happen" - did not hold.
+ *
+ * <p><b>THE FIX.</b> Every field is now emitted NETSTRING-STYLE: its UTF-8 byte length, a colon, then the
+ * value ({@code 9:scammer-x}). A null is the single character {@code ~}, which no length-prefixed value
+ * can produce, so {@code null} and {@code ""} are distinguishable. A set emits its ELEMENT COUNT as a
+ * length-prefixed field followed by that many length-prefixed elements, so {@code {"a","b"}} renders
+ * {@code 1:21:a1:b} and {@code {"a,b"}} renders {@code 1:13:a,b} - different byte strings. With a fixed
+ * field count, this encoding is uniquely decodable by construction: a reader always knows exactly where
+ * each value ends, whatever bytes the value contains.
+ *
+ * <p><b>THE PRIVACY CHANGES, folded into the SAME bump</b> (PRIVACY-DESIGN-v0 section 5.A, so the format
+ * does not break twice while zero real customer actas exist):
+ * <ul>
+ *   <li><b>A1 {@code actaSalt}</b> - 256 random bits generated at ingest, the FIRST element of the facts,
+ *       so the whole facts string is unguessable and {@code coreHash} stops being a dictionary-attackable
+ *       commitment over a small field space.</li>
+ *   <li><b>A2 sealed hash over the verdict DIGEST</b> - the third input to {@link #sealedHash} is now
+ *       {@code SHA-256(canonicalVerdicts)}, not the verdict TEXT. Until v2, proving to an auditor that
+ *       acta <i>i</i> was inside a published head required handing over the verdict text of every later
+ *       acta, i.e. the amounts and counterparty ids of every later action.</li>
+ *   <li><b>A3 {@code Verdict.code}</b> - a value-free token separate from the free-text detail, and both
+ *       are inside the digest (see {@link Verdict}).</li>
+ *   <li><b>A4 whole-second timestamps</b> - see {@link #toNotarySecond}.</li>
+ *   <li><b>A5 named ledger identities</b> - {@link LedgerAccountRef} fields instead of one joined
+ *       string.</li>
+ *   <li><b>A6 {@code bodyErasedAt}</b> - a nullable field reserved now so the erasure mechanism (which
+ *       waits for persistence) does not need a fourth bump.</li>
+ * </ul>
+ *
+ * <p><b>Also inside the signed facts since v3:</b> {@code evidenceSource} (EVIDENCE-GRADE-POLICY ACTION
+ * A4 - {@code CLIENT_SUPPLIED} vs {@code NOTARY_FETCHED}, so an {@code ATTESTED} grade can never be read
+ * as "the rail told us directly"), and {@code clientActionRef} (the client's idempotency key, from the
+ * SDK/MCP interface findings - it decides whether a retried submission is the same action, so it has to
+ * be signed).
+ *
+ * <p><b>FORMAT VERSION.</b> Because the signed byte string changed, an acta produced by an earlier build
+ * can no longer be re-hashed by this one. That is an explicit REFUSAL with a reason, never a silent
+ * re-hash: every acta declares {@link #ACTA_FORMAT_VERSION}, the version is itself inside the signed
+ * facts, and {@code ActaOfflineVerifier} / {@code ChainAuditor} refuse any other value (or a missing one,
+ * which is exactly what a v1 beta-1 acta looks like) with {@code ACTA_FORMAT_UNSUPPORTED}. The signature
+ * domain moves in lockstep, so a v2 signature can never be replayed onto a v3 message.
  */
 public final class ActaCanonical {
 
     public static final String GENESIS_HASH = "0".repeat(64);
 
-    /** The acta wire/hash format this build produces AND the only one it will verify. v1 was the
-     *  unversioned beta-1 format (2026-09-15), whose signed facts omitted evidenceGrade, chainSeq and
-     *  signatureAlgorithm; a v1 acta carries no {@code actaFormatVersion} field at all. */
-    public static final String ACTA_FORMAT_VERSION = "agent-notary-acta/v2";
+    /** The acta wire/hash format this build produces AND the only one it will verify.
+     *  <ul>
+     *    <li>v1 = the unversioned beta-1 format (2026-09-15); carries no {@code actaFormatVersion} at all
+     *        and its signed facts omitted evidenceGrade, chainSeq and signatureAlgorithm.</li>
+     *    <li>v2 = {@code agent-notary-acta/v2} (2026-09-17 16:15); signed those three, but its canonical
+     *        encoding was the ambiguous pipe join - two different actas could share one signature.</li>
+     *    <li>v3 = this one; uniquely decodable encoding plus the privacy fields.</li>
+     *  </ul> */
+    public static final String ACTA_FORMAT_VERSION = "agent-notary-acta/v3";
 
-    /** Domain-separation prefix for the signed message. Bumped to v2 alongside the format version so a
-     *  signature produced over the v1 facts can never verify as a v2 acta, even by coincidence. */
-    public static final String SIGNATURE_DOMAIN = "agent-notary:acta:v2:";
+    /** The format this build REFUSES BY NAME, so the refusal message can be specific rather than
+     *  generic. */
+    public static final String SUPERSEDED_FORMAT_VERSION_V2 = "agent-notary-acta/v2";
+
+    /** Domain-separation prefix for the signed message, bumped in lockstep with the format version. */
+    public static final String SIGNATURE_DOMAIN = "agent-notary:acta:v3:";
+
+    /** The acta salt is 256 bits, rendered as 64 lowercase hex characters. */
+    public static final int ACTA_SALT_BYTES = 32;
+
+    /** {@code evidenceSource}: the notary is repeating what the CLIENT told it, in the same payload as
+     *  the intent. This is the ONLY value the beta-2 ingest path can produce. */
+    public static final String EVIDENCE_SOURCE_CLIENT_SUPPLIED = "CLIENT_SUPPLIED";
+
+    /** {@code evidenceSource}: the notary itself fetched the confirmation from the rail. No beta-2 code
+     *  path produces this yet; it exists in the FORMAT now so that the day a rail adapter lands, an acta
+     *  can say so without a fourth format bump - and so a reader can tell the two apart today. */
+    public static final String EVIDENCE_SOURCE_NOTARY_FETCHED = "NOTARY_FETCHED";
+
+    private static final SecureRandom SALT_RANDOM = new SecureRandom();
 
     private ActaCanonical() {
     }
 
+    /** A fresh 256-bit acta salt (PRIVACY-DESIGN change A1), lowercase hex. */
+    public static String newActaSalt() {
+        byte[] bytes = new byte[ACTA_SALT_BYTES];
+        SALT_RANDOM.nextBytes(bytes);
+        StringBuilder sb = new StringBuilder(ACTA_SALT_BYTES * 2);
+        for (byte b : bytes) {
+            sb.append(Character.forDigit((b >> 4) & 0xF, 16)).append(Character.forDigit(b & 0xF, 16));
+        }
+        return sb.toString();
+    }
+
     /**
-     * The attributes an acta DISPLAYS and must therefore SIGN. Grouped into one carrier rather than six
+     * The whole-second form of a notary timestamp (PRIVACY-DESIGN change A4).
+     *
+     * <p><b>It rounds UP, and that is deliberate - a stated deviation from the literal word "truncate" in
+     * the privacy design, taken because truncating DOWN reopens a measured security hole.</b> The mandate
+     * supersession guard (MR-3 form 3) depends on the notary's own clock reading never landing BEFORE an
+     * amendment that really preceded the action. With {@code floor()}, an action received 400 ms after an
+     * amendment reads as up to a full second BEFORE it, and the superseded version authorises it again -
+     * the same-clock-tick race that {@code MandateSupersessionAdversarialTest} exists to keep closed,
+     * widened from about 1 ms to 1 s. Rounding up preserves the ordering ({@code result >= input}), so an
+     * action received after an amendment can never be timestamped before it. The privacy goal - no
+     * sub-second fingerprint on the acta - is met identically either way.
+     *
+     * <p>The cost, stated: an action received in the last fraction of a second before a mandate's
+     * {@code validFrom} can read as ON it (accepted up to 1 s early), and one received in the last
+     * fraction before {@code validUntil} can read as AT it (refused up to 1 s early). Both are bounded by
+     * one second, and the second one errs CLOSED.
+     */
+    public static Instant toNotarySecond(Instant instant) {
+        if (instant == null) {
+            return null;
+        }
+        Instant floor = instant.truncatedTo(ChronoUnit.SECONDS);
+        return floor.equals(instant) ? floor : floor.plusSeconds(1);
+    }
+
+    /**
+     * The attributes an acta DISPLAYS and must therefore SIGN. Grouped into one carrier rather than ten
      * more positional parameters, so a caller cannot silently transpose two of them;
      * {@link #canonicalFacts(ActaRecord)} builds it from a record, so the builder and every verifier
      * provably hash the same field list.
@@ -78,10 +176,18 @@ public final class ActaCanonical {
      *                         notary's observation is recorded AND signed.)
      * @param railTransactionFirstUse notary-observed: was this rail transaction id seen for the FIRST
      *                         time at ingest? (CC-1 / RM-3 idempotency; same reasoning.)
+     * @param actaSalt 256 random bits generated at ingest (PRIVACY-DESIGN A1).
+     * @param evidenceSource {@link #EVIDENCE_SOURCE_CLIENT_SUPPLIED} or
+     *                         {@link #EVIDENCE_SOURCE_NOTARY_FETCHED} (EVIDENCE-GRADE ACTION A4).
+     * @param bodyErasedAtOrNull when the record's body was erased under a retention/erasure duty;
+     *                         {@code null} on every acta this build emits (PRIVACY-DESIGN A6).
+     * @param clientActionRefOrNull the client's own idempotency key for this action, or {@code null}.
      */
     public record SignedAttributes(String actaFormatVersion, String evidenceGrade, long chainSeq,
                                    String signatureAlgorithm, boolean approvalFirstUse,
-                                   boolean railTransactionFirstUse) {
+                                   boolean railTransactionFirstUse, String actaSalt,
+                                   String evidenceSource, Instant bodyErasedAtOrNull,
+                                   String clientActionRefOrNull) {
     }
 
     /** Builds the canonical facts string for an already-assembled record. This is the form every
@@ -91,7 +197,9 @@ public final class ActaCanonical {
                 record.mandateSnapshot(), record.event(), record.railConfirmationOrNull(), record.approvalOrNull(),
                 record.cumulativeDayTotalMinorIncludingThis(), record.ledgerEffect(), record.maxTimestampSkewSeconds(),
                 new SignedAttributes(record.actaFormatVersion(), record.evidenceGrade(), record.chainSeq(),
-                        record.signatureAlgorithm(), record.approvalFirstUse(), record.railTransactionFirstUse()));
+                        record.signatureAlgorithm(), record.approvalFirstUse(), record.railTransactionFirstUse(),
+                        record.actaSalt(), record.evidenceSource(), record.bodyErasedAt(),
+                        record.clientActionRefOrNull()));
     }
 
     public static String canonicalFacts(String actaId, Instant notaryTimestamp, Instant railTimestampOrNull,
@@ -100,50 +208,77 @@ public final class ActaCanonical {
                                         LedgerEffect ledgerEffect, long maxTimestampSkewSeconds,
                                         SignedAttributes attributes) {
         StringBuilder sb = new StringBuilder();
-        sb.append(actaId).append('|')
-                .append(notaryTimestamp).append('|')
-                .append(orEmpty(railTimestampOrNull)).append('|')
-                .append(mandate.mandateId()).append('|').append(mandate.version()).append('|')
-                .append(mandate.perTransactionMaxMinor()).append('|').append(mandate.perDayMaxMinor()).append('|')
-                .append(sortedJoin(mandate.allowedCurrencies())).append('|')
-                .append(sortedJoin(mandate.counterpartyAllowList())).append('|')
-                .append(sortedJoin(mandate.counterpartyDenyList())).append('|')
-                .append(mandate.approvalRequiredThresholdMinor() == null ? "" : mandate.approvalRequiredThresholdMinor()).append('|')
-                .append(mandate.validFrom()).append('|').append(mandate.validUntil()).append('|')
-                .append(event.actionType()).append('|').append(event.counterpartyId()).append('|')
-                .append(event.amountMinor()).append('|').append(event.currency()).append('|')
-                .append(event.railReference() == null ? "" : event.railReference()).append('|')
-                .append(event.agentIntentHash()).append('|').append(event.occurredAt()).append('|')
-                .append(railOrNull == null ? "" : railOrNull.railTransactionId()).append('|')
-                .append(railOrNull == null ? "" : String.valueOf(railOrNull.amountMinor())).append('|')
-                .append(railOrNull == null ? "" : railOrNull.currency()).append('|')
-                .append(railOrNull == null ? "" : railOrNull.counterpartyId()).append('|')
-                // AV-2 fix: the approval's single-use id is hashed too, so the id an acta claims to
-                // have consumed cannot be swapped after the fact.
-                .append(approvalOrNull == null ? "" : approvalOrNull.approvalId()).append('|')
-                .append(approvalOrNull == null ? "" : approvalOrNull.approverId()).append('|')
-                .append(approvalOrNull == null ? "" : String.valueOf(approvalOrNull.approvedAt())).append('|')
-                .append(approvalOrNull == null || approvalOrNull.validUntil() == null ? "" : approvalOrNull.validUntil()).append('|')
-                // AV-1 fix: the approval's OWN declared binding (which action it was actually issued
-                // for) is hashed too, so tampering it post-hoc is caught the same way as any other field.
-                .append(approvalOrNull == null ? "" : approvalOrNull.mandateId()).append('|')
-                .append(approvalOrNull == null ? "" : String.valueOf(approvalOrNull.mandateVersion())).append('|')
-                .append(approvalOrNull == null ? "" : approvalOrNull.counterpartyId()).append('|')
-                .append(approvalOrNull == null ? "" : String.valueOf(approvalOrNull.amountMinor())).append('|')
-                .append(approvalOrNull == null ? "" : approvalOrNull.currency()).append('|')
-                .append(cumulativeDayTotalMinorIncludingThis).append('|')
-                .append(ledgerEffect.debitAccountId()).append('|').append(ledgerEffect.creditAccountId()).append('|')
-                .append(ledgerEffect.debitPreBalanceMinor()).append('|').append(ledgerEffect.debitPostBalanceMinor()).append('|')
-                .append(ledgerEffect.creditPreBalanceMinor()).append('|').append(ledgerEffect.creditPostBalanceMinor())
-                .append('|').append(maxTimestampSkewSeconds)
-                // 2026-09-17 finding A: these four DISPLAYED fields were outside the signature.
-                .append('|').append(attributes.actaFormatVersion())
-                .append('|').append(attributes.evidenceGrade())
-                .append('|').append(attributes.chainSeq())
-                .append('|').append(attributes.signatureAlgorithm())
-                // Notary-observed single-use facts (AV-2, CC-1/RM-3), signed so they cannot be flipped.
-                .append('|').append(attributes.approvalFirstUse())
-                .append('|').append(attributes.railTransactionFirstUse());
+
+        // The salt goes FIRST (PRIVACY-DESIGN A1): everything after it is prefixed by 256 unguessable
+        // bits, so the whole facts string cannot be reconstructed by guessing a small field space.
+        field(sb, attributes.actaSalt());
+
+        field(sb, actaId);
+        field(sb, notaryTimestamp);
+        field(sb, railTimestampOrNull);
+
+        field(sb, mandate.mandateId());
+        field(sb, mandate.version());
+        field(sb, mandate.perTransactionMaxMinor());
+        field(sb, mandate.perDayMaxMinor());
+        set(sb, mandate.allowedCurrencies());
+        set(sb, mandate.counterpartyAllowList());
+        set(sb, mandate.counterpartyDenyList());
+        field(sb, mandate.approvalRequiredThresholdMinor() == null ? null
+                : String.valueOf(mandate.approvalRequiredThresholdMinor()));
+        field(sb, mandate.validFrom());
+        field(sb, mandate.validUntil());
+
+        field(sb, event.actionType());
+        field(sb, event.counterpartyId());
+        field(sb, event.amountMinor());
+        field(sb, event.currency());
+        field(sb, event.railReference());
+        field(sb, event.agentIntentHash());
+        field(sb, event.occurredAt());
+
+        field(sb, railOrNull == null ? null : railOrNull.railTransactionId());
+        field(sb, railOrNull == null ? null : String.valueOf(railOrNull.amountMinor()));
+        field(sb, railOrNull == null ? null : railOrNull.currency());
+        field(sb, railOrNull == null ? null : railOrNull.counterpartyId());
+
+        // AV-2: the approval's single-use id is hashed, so the id an acta claims to have consumed cannot
+        // be swapped after the fact. AV-1: the approval's OWN declared binding is hashed too.
+        field(sb, approvalOrNull == null ? null : approvalOrNull.approvalId());
+        field(sb, approvalOrNull == null ? null : approvalOrNull.approverId());
+        field(sb, approvalOrNull == null ? null : approvalOrNull.approvedAt());
+        field(sb, approvalOrNull == null ? null : approvalOrNull.validUntil());
+        field(sb, approvalOrNull == null ? null : approvalOrNull.mandateId());
+        field(sb, approvalOrNull == null ? null : String.valueOf(approvalOrNull.mandateVersion()));
+        field(sb, approvalOrNull == null ? null : approvalOrNull.counterpartyId());
+        field(sb, approvalOrNull == null ? null : String.valueOf(approvalOrNull.amountMinor()));
+        field(sb, approvalOrNull == null ? null : approvalOrNull.currency());
+
+        field(sb, cumulativeDayTotalMinorIncludingThis);
+
+        // PRIVACY-DESIGN A5: the ledger identities are three NAMED fields per leg, not one joined string.
+        accountRef(sb, ledgerEffect.debitAccountRef());
+        accountRef(sb, ledgerEffect.creditAccountRef());
+        field(sb, ledgerEffect.debitPreBalanceMinor());
+        field(sb, ledgerEffect.debitPostBalanceMinor());
+        field(sb, ledgerEffect.creditPreBalanceMinor());
+        field(sb, ledgerEffect.creditPostBalanceMinor());
+
+        field(sb, maxTimestampSkewSeconds);
+
+        // 2026-09-17 finding A: these DISPLAYED fields were outside the signature until v2.
+        field(sb, attributes.actaFormatVersion());
+        field(sb, attributes.evidenceGrade());
+        field(sb, attributes.chainSeq());
+        field(sb, attributes.signatureAlgorithm());
+        field(sb, attributes.approvalFirstUse());
+        field(sb, attributes.railTransactionFirstUse());
+
+        // v3 additions.
+        field(sb, attributes.evidenceSource());
+        field(sb, attributes.bodyErasedAtOrNull());
+        field(sb, attributes.clientActionRefOrNull());
+
         return sb.toString();
     }
 
@@ -151,15 +286,46 @@ public final class ActaCanonical {
         return sha256Hex(canonicalFacts);
     }
 
+    /**
+     * The canonical verdict string. Each verdict contributes FOUR length-prefixed fields - rule, PASS or
+     * FAIL, {@link Verdict#code()} and {@link Verdict#detail()} - so the same ambiguity that broke the
+     * facts encoding cannot be reintroduced here through a colon inside a detail string.
+     */
     public static String canonicalVerdicts(List<Verdict> verdicts) {
-        return verdicts.stream()
-                .sorted(Comparator.comparing(Verdict::rule))
-                .map(v -> v.rule() + ":" + (v.pass() ? "PASS" : "FAIL") + ":" + v.detail())
-                .collect(Collectors.joining("||"));
+        List<Verdict> sorted = verdicts.stream().sorted(Comparator.comparing(Verdict::rule)).toList();
+        StringBuilder sb = new StringBuilder();
+        field(sb, sorted.size());
+        for (Verdict v : sorted) {
+            field(sb, v.rule());
+            field(sb, v.pass() ? "PASS" : "FAIL");
+            field(sb, v.code());
+            field(sb, v.detail());
+        }
+        return sb.toString();
     }
 
-    public static String sealedHash(String previousHash, String coreHash, String canonicalVerdicts) {
-        return sha256Hex(previousHash + "|" + coreHash + "|" + canonicalVerdicts);
+    /** PRIVACY-DESIGN change A2: what the sealed hash actually commits to. Publishing or walking a chain
+     *  now discloses a digest, never the verdict text (which carries amounts and counterparty ids). */
+    public static String canonicalVerdictsDigest(List<Verdict> verdicts) {
+        return sha256Hex(canonicalVerdicts(verdicts));
+    }
+
+    /**
+     * @param canonicalVerdictsDigest MUST be the 64-hex output of {@link #canonicalVerdictsDigest}, not
+     *        the verdict text. Checked rather than trusted: passing the raw text here would silently
+     *        rebuild the v2 behaviour this bump exists to remove, and nothing else would notice.
+     */
+    public static String sealedHash(String previousHash, String coreHash, String canonicalVerdictsDigest) {
+        if (canonicalVerdictsDigest == null || !canonicalVerdictsDigest.matches("[0-9a-f]{64}")) {
+            throw new IllegalArgumentException("sealedHash's third input must be the 64-hex SHA-256 of the "
+                    + "canonical verdicts (PRIVACY-DESIGN A2), not the verdict text. Use "
+                    + "ActaCanonical.canonicalVerdictsDigest(verdicts).");
+        }
+        StringBuilder sb = new StringBuilder();
+        field(sb, previousHash);
+        field(sb, coreHash);
+        field(sb, canonicalVerdictsDigest);
+        return sha256Hex(sb.toString());
     }
 
     public static byte[] signatureMessage(String sealedHash) {
@@ -172,26 +338,87 @@ public final class ActaCanonical {
         String declared = record.actaFormatVersion();
         if (declared == null || declared.isBlank()) {
             return "ACTA_FORMAT_UNSUPPORTED: this acta declares no format version. It was produced by the "
-                    + "pre-2026-09-17 beta-1 build, whose signed facts did NOT cover evidenceGrade, chainSeq "
-                    + "or signatureAlgorithm, so re-hashing it here would silently accept a weaker guarantee. "
-                    + "Re-notarize the action with this build (expected format " + ACTA_FORMAT_VERSION + ").";
+                    + "pre-2026-09-17 beta-1 build (v1), whose signed facts did NOT cover evidenceGrade, "
+                    + "chainSeq or signatureAlgorithm, so re-hashing it here would silently accept a weaker "
+                    + "guarantee. Re-notarize the action with this build (expected format "
+                    + ACTA_FORMAT_VERSION + ").";
+        }
+        if (SUPERSEDED_FORMAT_VERSION_V2.equals(declared)) {
+            return "ACTA_FORMAT_UNSUPPORTED: this acta declares format " + SUPERSEDED_FORMAT_VERSION_V2
+                    + ", whose canonical encoding joined unescaped field values with '|' and is therefore "
+                    + "NOT UNIQUELY DECODABLE: two semantically different actas could share one coreHash, "
+                    + "one sealed hash and one signature (measured 2026-09-17). A "
+                    + SUPERSEDED_FORMAT_VERSION_V2 + " signature proves less than it appears to, so it is "
+                    + "refused rather than re-checked. Re-notarize the action with this build (expected "
+                    + "format " + ACTA_FORMAT_VERSION + ").";
         }
         if (!ACTA_FORMAT_VERSION.equals(declared)) {
             return "ACTA_FORMAT_UNSUPPORTED: acta declares format " + declared + " but this build signs and "
-                    + "verifies " + ACTA_FORMAT_VERSION + " only.";
+                    + "verifies " + ACTA_FORMAT_VERSION + " only. Re-notarize the action with this build.";
         }
         return null;
     }
 
-    private static String orEmpty(Object o) {
-        return o == null ? "" : o.toString();
+    // ---------------------------------------------------------------------------------------------
+    // The uniquely decodable encoding (open items O1 and O2).
+    // ---------------------------------------------------------------------------------------------
+
+    /** Emits one value as {@code <UTF-8 byte length>:<value>}, or the single byte {@code ~} for null.
+     *  Package-visible so a test can assert the encoding directly instead of only through a hash. */
+    static void field(StringBuilder sb, String value) {
+        if (value == null) {
+            sb.append('~');
+            return;
+        }
+        sb.append(value.getBytes(StandardCharsets.UTF_8).length).append(':').append(value);
     }
 
-    private static String sortedJoin(Set<String> values) {
-        if (values == null || values.isEmpty()) {
-            return "";
+    static void field(StringBuilder sb, long value) {
+        field(sb, Long.toString(value));
+    }
+
+    static void field(StringBuilder sb, int value) {
+        field(sb, Integer.toString(value));
+    }
+
+    static void field(StringBuilder sb, boolean value) {
+        field(sb, Boolean.toString(value));
+    }
+
+    static void field(StringBuilder sb, Instant value) {
+        field(sb, value == null ? null : value.toString());
+    }
+
+    /** Emits a set as its ELEMENT COUNT followed by that many length-prefixed elements, sorted. This is
+     *  what makes {@code {"a","b"}} and {@code {"a,b"}} different byte strings (attack N10). */
+    static void set(StringBuilder sb, Set<String> values) {
+        if (values == null) {
+            sb.append('~');
+            return;
         }
-        return values.stream().sorted().collect(Collectors.joining(","));
+        List<String> sorted = values.stream().sorted().collect(Collectors.toList());
+        field(sb, sorted.size());
+        for (String v : sorted) {
+            field(sb, v);
+        }
+    }
+
+    private static void accountRef(StringBuilder sb, LedgerAccountRef ref) {
+        if (ref == null) {
+            sb.append('~');
+            return;
+        }
+        field(sb, ref.scope());
+        field(sb, ref.idRef());
+        field(sb, ref.currency());
+    }
+
+    /** The v3 encoding of one value, as a standalone string. Exposed for tests and for any future
+     *  artefact (e.g. the daily head) that needs the same unambiguous framing. */
+    public static String encodeField(String value) {
+        StringBuilder sb = new StringBuilder();
+        field(sb, value);
+        return sb.toString();
     }
 
     public static String sha256Hex(String value) {

@@ -82,18 +82,20 @@ public final class ActaOfflineVerifier {
                 mandateOrNull, record.event(), record.cumulativeDayTotalMinorIncludingThis(),
                 record.notaryTimestamp(), record.maxTimestampSkewSeconds());
         Verdict approvalValid = InvariantVerifier.approvalPresentWhenRequired(
-                record.mandateSnapshot(), record.event(), record.approvalOrNull(), record.approvalFirstUse());
+                record.mandateSnapshot(), record.event(), record.approvalOrNull(), record.approvalFirstUse(),
+                record.notaryTimestamp());
         Verdict railMatch = InvariantVerifier.railMatch(record.event(), record.railConfirmationOrNull(),
-                record.railTransactionFirstUse());
+                record.railTransactionFirstUse(), record.railTimestampOrNull());
 
         // Reconstruct the SAME placeholder chain-continuity verdict ActaBuilder stored at CREATION time.
         // That exact value is what is baked into the originally-sealed hash, so we need it, unchanged, to
         // recompute a comparable sealed hash below. It is never shown to the caller: the displayed
         // CHAIN_CONTINUITY verdict is the REAL, recomputed one further down.
         Verdict placeholderChainAtCreation = InvariantVerifier.chainUnverifiedAtCreation(record.previousHash());
-        String canonicalVerdictsAsOriginallySealed = ActaCanonical.canonicalVerdicts(List.of(
+        String verdictsDigestAsOriginallySealed = ActaCanonical.canonicalVerdictsDigest(List.of(
                 moneyConservation, noOverdraft, mandateRespected, approvalValid, railMatch, placeholderChainAtCreation));
-        String recomputedSealedHash = ActaCanonical.sealedHash(record.previousHash(), recomputedCoreHash, canonicalVerdictsAsOriginallySealed);
+        String recomputedSealedHash = ActaCanonical.sealedHash(record.previousHash(), recomputedCoreHash,
+                verdictsDigestAsOriginallySealed);
 
         // The REAL chain-continuity check: (a) does the record's own declared hash match what its own
         // content recomputes to (catches content/verdict tampering, always meaningful), and (b) - ONLY

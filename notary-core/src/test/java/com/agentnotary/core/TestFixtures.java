@@ -37,7 +37,9 @@ public final class TestFixtures {
     }
 
     public static LedgerEffect ledgerEffect(long debitPreBalanceMinor, long amountMinor) {
-        return new LedgerEffect("principal:acme:USD", "counterparty:vendor-a:USD",
+        // v3 (2026-09-17): LedgerEffect carries LedgerAccountRef fields instead of joined strings. Same
+        // two account identities, same four balances, expressed through the legacy-shaped factory.
+        return LedgerEffect.ofComposedIds("principal:acme:USD", "counterparty:vendor-a:USD",
                 debitPreBalanceMinor, debitPreBalanceMinor - amountMinor, 0L, amountMinor);
     }
 }

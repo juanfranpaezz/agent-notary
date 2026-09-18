@@ -47,6 +47,31 @@ public final class ActaBuilder {
                                    long cumulativeDayTotalMinorIncludingThis, LedgerEffect ledgerEffect,
                                    long maxTimestampSkewSeconds, String previousHash, long chainSeq,
                                    NotarySigner signer, boolean approvalFirstUse, boolean railTransactionFirstUse) {
+        return build(actaId, notaryTimestamp, railTimestampOrNull, mandateOrNull, event, railOrNull, approvalOrNull,
+                cumulativeDayTotalMinorIncludingThis, ledgerEffect, maxTimestampSkewSeconds, previousHash, chainSeq,
+                signer, approvalFirstUse, railTransactionFirstUse, ActaCanonical.newActaSalt(),
+                ActaCanonical.EVIDENCE_SOURCE_CLIENT_SUPPLIED, null);
+    }
+
+    /**
+     * The full v3 form.
+     *
+     * @param actaSalt 256 random bits, normally {@link ActaCanonical#newActaSalt()}. Taken as a PARAMETER
+     *        rather than generated here so the ingest path owns it (and so a test can pin it and get a
+     *        reproducible hash); the convenience overloads generate a fresh one.
+     * @param evidenceSource {@link ActaCanonical#EVIDENCE_SOURCE_CLIENT_SUPPLIED} or
+     *        {@link ActaCanonical#EVIDENCE_SOURCE_NOTARY_FETCHED}. The beta-2 ingest path can only
+     *        produce the former; the parameter exists so the field is not structurally pinned to one
+     *        value and so a rail adapter can set it without another format bump.
+     * @param clientActionRefOrNull the client's own idempotency key for this action, or {@code null}.
+     */
+    public static ActaRecord build(String actaId, Instant notaryTimestamp, Instant railTimestampOrNull,
+                                   MandateSnapshot mandateOrNull, ActionEventCore event,
+                                   RailConfirmation railOrNull, HumanApproval approvalOrNull,
+                                   long cumulativeDayTotalMinorIncludingThis, LedgerEffect ledgerEffect,
+                                   long maxTimestampSkewSeconds, String previousHash, long chainSeq,
+                                   NotarySigner signer, boolean approvalFirstUse, boolean railTransactionFirstUse,
+                                   String actaSalt, String evidenceSource, String clientActionRefOrNull) {
 
         // Invariant 3/4 need a non-null MandateSnapshot to evaluate their sub-rules; when the mandate is
         // unknown, mandateRespected() itself reports MANDATE_VERSION_UNKNOWN - but the hash still needs a
@@ -54,46 +79,59 @@ public final class ActaBuilder {
         // canonical facts string stays well-defined even for a rejected reference.
         MandateSnapshot mandateForFacts = mandateOrNull != null ? mandateOrNull : ActaBuilder.absentMandateSnapshot(event);
 
-        // notaryTimestamp doubles as receivedAt (see ActaRecord javadoc, MR-1/MR-2/MR-3 fixes): the
-        // notary's OWN clock reading, never client-controlled, is what the TIMESTAMP_SKEW check compares
+        // PRIVACY-DESIGN change A4: the acta carries WHOLE-SECOND notary timestamps. Applied HERE, to the
+        // values that are both stored AND hashed, so stored == hashed and a stray nanosecond can never be
+        // edited on a stored file without breaking the core hash. See ActaCanonical.toNotarySecond for
+        // why it rounds up rather than down.
+        Instant notarySecond = ActaCanonical.toNotarySecond(notaryTimestamp);
+        Instant railSecond = ActaCanonical.toNotarySecond(railTimestampOrNull);
+
+        // notarySecond doubles as receivedAt (see ActaRecord javadoc, MR-1/MR-2/MR-3 fixes): the notary's
+        // OWN clock reading, never client-controlled, is what the TIMESTAMP_SKEW check compares
         // event.occurredAt() against AND what the mandate validity window is evaluated at.
-        Verdict railMatch = InvariantVerifier.railMatch(event, railOrNull, railTransactionFirstUse);
+        Verdict railMatch = InvariantVerifier.railMatch(event, railOrNull, railTransactionFirstUse, railSecond);
 
         List<Verdict> verdicts = List.of(
                 InvariantVerifier.moneyConservation(ledgerEffect.debitTotalMinor(), ledgerEffect.creditTotalMinor(),
                         event.amountMinor()),
                 InvariantVerifier.noOverdraft(ledgerEffect.debitPostBalanceMinor(), ledgerEffect.creditPostBalanceMinor()),
                 InvariantVerifier.mandateRespected(mandateOrNull, event, cumulativeDayTotalMinorIncludingThis,
-                        notaryTimestamp, maxTimestampSkewSeconds),
-                InvariantVerifier.approvalPresentWhenRequired(mandateOrNull, event, approvalOrNull, approvalFirstUse),
+                        notarySecond, maxTimestampSkewSeconds),
+                InvariantVerifier.approvalPresentWhenRequired(mandateOrNull, event, approvalOrNull, approvalFirstUse,
+                        notarySecond),
                 railMatch,
                 // CC-6 / finding C: the stored verdict is an explicit "not checked here" marker, never a
-                // self-comparison dressed as a passed check. See InvariantVerifier.chainUnverifiedAtCreation.
+                // self-comparison dressed as a passed check. Since 2026-09-17 20:25 (open item O8) it also
+                // carries a DISTINCT RULE NAME, so a machine cannot read CHAIN_CONTINUITY=true off it.
                 InvariantVerifier.chainUnverifiedAtCreation(previousHash));
 
         // RM-2 / "evidence grade" finding: ATTESTED is gated on the RAIL_MATCH VERDICT, not on the mere
         // PRESENCE of a rail confirmation. Beta-1 stamped ATTESTED on a confirmation with a blank
         // transaction id, and on one that outright CONTRADICTED the intent while RAIL_MATCH failed.
+        // NOTE: SIGNED is not a value this method can produce at all - see the grade ladder in
+        // EVIDENCE-GRADE-POLICY-v0 and ActaTamperAdversarialTest#noInputPathEmitsSigned.
         String evidenceGrade = (railOrNull != null && railMatch.pass()) ? "ATTESTED" : "DECLARED";
 
         ActaCanonical.SignedAttributes attributes = new ActaCanonical.SignedAttributes(
                 ActaCanonical.ACTA_FORMAT_VERSION, evidenceGrade, chainSeq, signer.algorithm(),
-                approvalFirstUse, railTransactionFirstUse);
+                approvalFirstUse, railTransactionFirstUse, actaSalt, evidenceSource, null, clientActionRefOrNull);
 
-        String facts = ActaCanonical.canonicalFacts(actaId, notaryTimestamp, railTimestampOrNull, mandateForFacts,
+        String facts = ActaCanonical.canonicalFacts(actaId, notarySecond, railSecond, mandateForFacts,
                 event, railOrNull, approvalOrNull, cumulativeDayTotalMinorIncludingThis, ledgerEffect,
                 maxTimestampSkewSeconds, attributes);
         String coreHash = ActaCanonical.coreHash(facts);
 
-        String canonicalVerdicts = ActaCanonical.canonicalVerdicts(verdicts);
-        String sealedHash = ActaCanonical.sealedHash(previousHash, coreHash, canonicalVerdicts);
+        // PRIVACY-DESIGN change A2: the sealed hash commits to the DIGEST of the verdicts, not their text.
+        String verdictsDigest = ActaCanonical.canonicalVerdictsDigest(verdicts);
+        String sealedHash = ActaCanonical.sealedHash(previousHash, coreHash, verdictsDigest);
         byte[] signature = signer.sign(ActaCanonical.signatureMessage(sealedHash));
 
-        return new ActaRecord(actaId, notaryTimestamp, railTimestampOrNull, mandateForFacts, event, railOrNull,
+        return new ActaRecord(actaId, notarySecond, railSecond, mandateForFacts, event, railOrNull,
                 approvalOrNull, cumulativeDayTotalMinorIncludingThis, ledgerEffect, maxTimestampSkewSeconds,
                 verdicts, previousHash, coreHash, sealedHash, signer.algorithm(),
                 Base64.getEncoder().encodeToString(signature), signer.publicKeyBase64(), evidenceGrade, chainSeq,
-                ActaCanonical.ACTA_FORMAT_VERSION, approvalFirstUse, railTransactionFirstUse);
+                ActaCanonical.ACTA_FORMAT_VERSION, approvalFirstUse, railTransactionFirstUse,
+                actaSalt, evidenceSource, null, clientActionRefOrNull);
     }
 
     private static MandateSnapshot absentMandateSnapshot(ActionEventCore event) {

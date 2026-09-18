@@ -33,6 +33,24 @@ import java.util.List;
  *       not been seen before (defects CC-1 and RM-3: the same rail transaction settled two actions).</li>
  * </ul>
  * All three are inside the signed canonical facts, so none of them can be edited on a stored file.
+ *
+ * <p>FOUR MORE FIELDS ADDED 2026-09-17 20:25 with the {@code agent-notary-acta/v3} bump, all likewise
+ * inside the signed canonical facts:
+ * <ul>
+ *   <li>{@code actaSalt} - 256 random bits generated at ingest, the FIRST element of the canonical facts
+ *       (PRIVACY-DESIGN-v0 change A1). Without it {@code coreHash} is a commitment over a guessable field
+ *       space: someone holding only a published hash can confirm a suspected
+ *       (principal, counterparty, amount) triple by recomputing it.</li>
+ *   <li>{@code evidenceSource} - {@code CLIENT_SUPPLIED} or {@code NOTARY_FETCHED}
+ *       (EVIDENCE-GRADE-POLICY-v0 ACTION A4). Every acta this build emits is {@code CLIENT_SUPPLIED}: the
+ *       rail confirmation arrives in the SAME payload as the intent it is supposed to corroborate, so an
+ *       {@code ATTESTED} grade means "the client's two statements agree", never "the rail told us".</li>
+ *   <li>{@code bodyErasedAt} - nullable, {@code null} on every acta this build emits
+ *       (PRIVACY-DESIGN-v0 change A6). Reserved now so the erasure mechanism, which waits for
+ *       persistence, does not force a fourth format bump onto receipts a partner already holds.</li>
+ *   <li>{@code clientActionRefOrNull} - the client's own idempotency key. It decides whether a retried
+ *       submission is the SAME action, so it has to be signed (SDK/MCP interface finding).</li>
+ * </ul>
  */
 public record ActaRecord(
         String actaId,
@@ -56,7 +74,11 @@ public record ActaRecord(
         long chainSeq,
         String actaFormatVersion,
         boolean approvalFirstUse,
-        boolean railTransactionFirstUse) {
+        boolean railTransactionFirstUse,
+        String actaSalt,
+        String evidenceSource,
+        Instant bodyErasedAt,
+        String clientActionRefOrNull) {
 
     public boolean allPass() {
         return verdicts.stream().allMatch(Verdict::pass);
@@ -64,5 +86,21 @@ public record ActaRecord(
 
     public List<String> failingRules() {
         return verdicts.stream().filter(v -> !v.pass()).map(Verdict::rule).toList();
+    }
+
+    /**
+     * The canonical invariant rules this acta does NOT carry a performed verdict for (open item O8).
+     *
+     * <p>A freshly sealed acta cannot check its own chain link - there is no independent source at
+     * sealing time - so it carries {@code CHAIN_CONTINUITY_UNVERIFIED} instead of
+     * {@code CHAIN_CONTINUITY}, and this method returns {@code [CHAIN_CONTINUITY]} for it. Read THIS
+     * rather than ANDing {@code verdicts[].pass}: the boolean AND is true for an honest acta whose chain
+     * link nobody has checked, which is exactly how a machine consumer got fooled before v3.
+     */
+    public List<String> unperformedChecks() {
+        List<String> present = verdicts.stream().map(Verdict::rule).toList();
+        return com.agentnotary.core.verifier.InvariantVerifier.CANONICAL_RULES.stream()
+                .filter(rule -> !present.contains(rule))
+                .toList();
     }
 }
