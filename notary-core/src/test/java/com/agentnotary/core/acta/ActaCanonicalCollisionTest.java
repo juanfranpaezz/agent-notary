@@ -194,6 +194,57 @@ class ActaCanonicalCollisionTest {
         assertTrue(e.getMessage().contains("PRIVACY-DESIGN A2"), e.getMessage());
     }
 
+    /**
+     * THE TEST MUTANT M3 SHOULD HAVE FAILED (finding N2 of the 2026-09-17 21:45 fresh-context
+     * verification). Removing {@code field(sb, canonicalVerdictsDigest)} from
+     * {@link ActaCanonical#sealedHash} - i.e. structurally undoing PRIVACY-DESIGN A2 - left all 231 tests
+     * green, because nothing observed that the digest is INSIDE the sealed hash. This does, field by
+     * field, and it also pins the DOES-NOT-FIRE side: verdict ORDER does not change the hash (the
+     * canonical form sorts by rule), so the test is not "any change at all moves the hash".
+     */
+    @Test
+    void changingOneVerdict_changesTheSealedHash_M3Guard() {
+        String prev = ActaCanonical.GENESIS_HASH;
+        String core = "f".repeat(64);
+        List<Verdict> original = List.of(
+                Verdict.pass(InvariantVerifier.MONEY_CONSERVATION, "MONEY_CONSERVED",
+                        "debit total == credit total == the declared amount == 4000"),
+                Verdict.pass(InvariantVerifier.NO_OVERDRAFT, "NO_OVERDRAFT_OK", "both post-balances >= 0"),
+                Verdict.fail(InvariantVerifier.MANDATE_RESPECTED, "PER_TRANSACTION_MAX_EXCEEDED",
+                        "PER_TRANSACTION_MAX_EXCEEDED: amount 15000 > limit 10000"));
+        String sealed = ActaCanonical.sealedHash(prev, core, ActaCanonical.canonicalVerdictsDigest(original));
+
+        // FIRES against M3: the digest-free form (previousHash | coreHash alone, which is exactly what M3
+        // reduces sealedHash to) must NOT be what sealedHash computes.
+        String digestFree = ActaCanonical.sha256Hex(ActaCanonical.encodeField(prev) + ActaCanonical.encodeField(core));
+        assertNotEquals(digestFree, sealed, "M3: the sealed hash must depend on the verdict digest");
+
+        // FIRES against M3: each of the FOUR verdict fields, changed on ONE verdict, moves the sealed hash.
+        Verdict v = original.get(2);
+        assertNotEquals(sealed, sealedWith(prev, core, original, 2,
+                new Verdict("SOME_OTHER_RULE", v.pass(), v.code(), v.detail())), "rule");
+        assertNotEquals(sealed, sealedWith(prev, core, original, 2,
+                new Verdict(v.rule(), !v.pass(), v.code(), v.detail())), "pass flag");
+        assertNotEquals(sealed, sealedWith(prev, core, original, 2,
+                new Verdict(v.rule(), v.pass(), "TOTALLY_FINE", v.detail())), "code");
+        assertNotEquals(sealed, sealedWith(prev, core, original, 2,
+                new Verdict(v.rule(), v.pass(), v.code(), v.detail() + " ")), "detail");
+        // ... and so does REMOVING one.
+        assertNotEquals(sealed, ActaCanonical.sealedHash(prev, core,
+                ActaCanonical.canonicalVerdictsDigest(original.subList(0, 2))), "removed verdict");
+
+        // DOES NOT FIRE: the same three verdicts in another order seal to the SAME hash.
+        List<Verdict> reordered = List.of(original.get(2), original.get(0), original.get(1));
+        assertEquals(sealed, ActaCanonical.sealedHash(prev, core, ActaCanonical.canonicalVerdictsDigest(reordered)),
+                "verdict order must not matter: the canonical form sorts by rule");
+    }
+
+    private static String sealedWith(String prev, String core, List<Verdict> verdicts, int index, Verdict replacement) {
+        List<Verdict> edited = new java.util.ArrayList<>(verdicts);
+        edited.set(index, replacement);
+        return ActaCanonical.sealedHash(prev, core, ActaCanonical.canonicalVerdictsDigest(edited));
+    }
+
     // ---- A3: every verdict code is a value-free token ----
 
     @Test

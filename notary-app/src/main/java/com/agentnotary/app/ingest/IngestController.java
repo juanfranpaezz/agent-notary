@@ -44,8 +44,11 @@ public class IngestController {
     public record IngestRefusal(String code, String message) {
     }
 
+    /** Since 2026-09-19 (finding N4) the status comes from the refusal itself: {@code 400} for a
+     *  malformed input, {@code 409} for a {@code clientActionRef} re-used with different action content -
+     *  a conflict with an action already witnessed, not a bad request. */
     @ExceptionHandler(IngestRefusedException.class)
     public ResponseEntity<IngestRefusal> onRefused(IngestRefusedException e) {
-        return ResponseEntity.badRequest().body(new IngestRefusal(e.code(), e.getMessage()));
+        return ResponseEntity.status(e.httpStatus()).body(new IngestRefusal(e.code(), e.getMessage()));
     }
 }

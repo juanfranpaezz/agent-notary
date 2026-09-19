@@ -56,7 +56,10 @@ import java.util.stream.Collectors;
  * length-prefixed field followed by that many length-prefixed elements, so {@code {"a","b"}} renders
  * {@code 1:21:a1:b} and {@code {"a,b"}} renders {@code 1:13:a,b} - different byte strings. With a fixed
  * field count, this encoding is uniquely decodable by construction: a reader always knows exactly where
- * each value ends, whatever bytes the value contains.
+ * each value ends, whatever bytes the value contains - for every WELL-FORMED string. A string that is
+ * not well-formed UTF-16 (an unpaired surrogate) is REFUSED rather than encoded, because the UTF-8
+ * encoder would otherwise substitute {@code ?} for it and two different values would collide (finding N3
+ * of the 2026-09-17 21:45 verification, fixed 2026-09-19; see {@link #field(StringBuilder, String)}).
  *
  * <p><b>THE PRIVACY CHANGES, folded into the SAME bump</b> (PRIVACY-DESIGN-v0 section 5.A, so the format
  * does not break twice while zero real customer actas exist):
@@ -363,14 +366,58 @@ public final class ActaCanonical {
     // The uniquely decodable encoding (open items O1 and O2).
     // ---------------------------------------------------------------------------------------------
 
-    /** Emits one value as {@code <UTF-8 byte length>:<value>}, or the single byte {@code ~} for null.
-     *  Package-visible so a test can assert the encoding directly instead of only through a hash. */
+    /** The refusal token for a string that is not well-formed UTF-16 (open item N3, 2026-09-19). */
+    public static final String MALFORMED_STRING_CODE = "CANONICAL_STRING_MALFORMED";
+
+    /**
+     * Emits one value as {@code <UTF-8 byte length>:<value>}, or the single byte {@code ~} for null.
+     * Package-visible so a test can assert the encoding directly instead of only through a hash.
+     *
+     * <p><b>FIXED 2026-09-19 (fresh-context verification of 2026-09-17 21:45, finding N3 / attack V6).</b>
+     * {@code String.getBytes(UTF_8)} silently REPLACES an unpaired UTF-16 surrogate with the byte
+     * {@code 0x3F} ({@code ?}), so a lone high surrogate, a lone low surrogate and the literal {@code ?}
+     * all encoded to {@code 1:?} - three different Java strings, one identical {@code coreHash}, one
+     * sealed hash, one signature. Measured on this exact function. UTF-8 is injective over WELL-FORMED
+     * strings only, so the encoding now REFUSES an ill-formed one by name instead of changing its value:
+     * over everything it accepts it is injective again. Every caller (builder, offline verifier, chain
+     * auditor, the ingest guards) fails closed on that refusal.
+     *
+     * @throws IllegalArgumentException {@value #MALFORMED_STRING_CODE} when {@code value} contains an
+     *         unpaired surrogate.
+     */
     static void field(StringBuilder sb, String value) {
         if (value == null) {
             sb.append('~');
             return;
         }
+        if (!isWellFormedUtf16(value)) {
+            throw new IllegalArgumentException(MALFORMED_STRING_CODE + ": a value contains an unpaired UTF-16 "
+                    + "surrogate, which the UTF-8 encoder would silently replace with '?' and so make two "
+                    + "different values hash identically. The value is refused, not encoded.");
+        }
         sb.append(value.getBytes(StandardCharsets.UTF_8).length).append(':').append(value);
+    }
+
+    /** {@code true} when every UTF-16 surrogate in {@code value} is part of a high-low pair, i.e. the
+     *  string denotes a sequence of Unicode scalar values and UTF-8 can encode it without substitution.
+     *  Public so the ingest boundary can refuse the same class of input the canonical form refuses. */
+    public static boolean isWellFormedUtf16(String value) {
+        if (value == null) {
+            return true;
+        }
+        int n = value.length();
+        for (int i = 0; i < n; i++) {
+            char c = value.charAt(i);
+            if (Character.isHighSurrogate(c)) {
+                if (i + 1 >= n || !Character.isLowSurrogate(value.charAt(i + 1))) {
+                    return false;
+                }
+                i++;
+            } else if (Character.isLowSurrogate(c)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     static void field(StringBuilder sb, long value) {

@@ -95,10 +95,24 @@ public final class ActaStore {
      *  GLOBAL, not per principal: a rail transaction id is issued by the RAIL and is globally unique, so
      *  two principals citing the same one is a genuine double-settlement, not a namespace collision. */
     private final Map<String, String> railTransactionFirstUsedBy = new ConcurrentHashMap<>();
-    /** (principal, clientActionRef) -> the acta that already witnessed it, so a RETRIED submission returns
-     *  the original acta instead of debiting the principal a second time (SDK/MCP interface finding). */
-    private final Map<String, String> actaIdByClientActionRef = new ConcurrentHashMap<>();
+    /** (principal, mandate, clientActionRef) -> the acta that already witnessed it AND the fingerprint of
+     *  the action it witnessed, so a RETRIED submission returns the original acta instead of debiting the
+     *  principal a second time (SDK/MCP interface finding), while a DIFFERENT action under the same key
+     *  is refused instead of silently dropped (finding N4, 2026-09-19). */
+    private final Map<String, WitnessedAction> actaIdByClientActionRef = new ConcurrentHashMap<>();
     private final AtomicLong chainSeq = new AtomicLong(0);
+
+    /** What a {@code clientActionRef} key remembers: which acta witnessed it, and WHAT was witnessed. */
+    record WitnessedAction(String actaId, String actionFingerprint) {
+    }
+
+    /** Refusal code: a {@code clientActionRef} re-used for an action whose content differs from the one
+     *  it already witnessed. Answered with HTTP {@value #CLIENT_ACTION_REF_REUSED_HTTP_STATUS}. */
+    public static final String CLIENT_ACTION_REF_REUSED = "CLIENT_ACTION_REF_REUSED";
+    public static final int CLIENT_ACTION_REF_REUSED_HTTP_STATUS = 409;
+
+    /** Refusal code: a string field that is not well-formed UTF-16 (finding N3, 2026-09-19). */
+    public static final String INGEST_FIELD_MALFORMED = "INGEST_FIELD_MALFORMED";
 
     /** Convenience overload (default 24h skew) for direct instantiation outside Spring, e.g. tests. */
     public ActaStore(MandateRegistry mandateRegistry, LedgerBook ledgerBook, NotaryKeyManager keyManager) {
@@ -172,12 +186,50 @@ public final class ActaStore {
         return principal + "|" + InvariantVerifier.normalizeId(approvalId);
     }
 
-    /** The key a client-supplied idempotency reference is tracked under: the principal's namespace, for
-     *  the same reason as {@link #approvalNamespaceKey}. */
-    static String clientActionRefKey(String principalIdOrNull, String clientActionRef) {
+    /**
+     * The key a client-supplied idempotency reference is tracked under.
+     *
+     * <p><b>FIXED 2026-09-19 (fresh-context verification of 2026-09-17 21:45, finding N5 / attack V14).</b>
+     * Until this change the key was {@code normalizeId(principal) | normalizeId(ref)}. Measured: one
+     * principal submitting {@code invoice-1} under its FIRST mandate and then {@code invoice-1} under its
+     * SECOND mandate got the first acta back for the second, genuinely different action - never witnessed,
+     * no ledger move, no error - and {@code INVOICE-1} collapsed onto {@code invoice-1} the same way. Two
+     * causes, two fixes: the MANDATE ID is now part of the key (a client's refs are naturally scoped to
+     * the mandate it is acting under; two mandates are two authorisations), and the ref is NOT normalised
+     * (an idempotency key is opaque bytes - case-folding it merged two distinct keys). The principal is
+     * still normalised, for the same reason as {@link #approvalNamespaceKey}. The mandate VERSION is
+     * deliberately not in the key: a retry citing a different version is caught by the content check
+     * in {@link #ingest} and refused, not silently deduplicated.
+     */
+    static String clientActionRefKey(String principalIdOrNull, String mandateIdOrNull, String clientActionRef) {
         String principal = principalIdOrNull == null ? "UNKNOWN_PRINCIPAL"
                 : InvariantVerifier.normalizeId(principalIdOrNull);
-        return principal + "|" + InvariantVerifier.normalizeId(clientActionRef);
+        // Length-prefixed (the v3 canonical framing), so a '|' inside a ref cannot alias another key.
+        return ActaCanonical.encodeField(principal) + ActaCanonical.encodeField(mandateIdOrNull)
+                + ActaCanonical.encodeField(clientActionRef);
+    }
+
+    /**
+     * The ACTION a request describes, as one unambiguous string (finding N4, 2026-09-19): mandate id and
+     * version, action type, counterparty, amount, currency, rail reference, agent intent hash and the
+     * client's {@code occurredAt}. A retry repeats all of these byte for byte; a different action does
+     * not. The EVIDENCE attachments - {@code railTimestamp}, {@code railConfirmation},
+     * {@code humanApproval} - are deliberately NOT part of it: ACTA-SPEC section 3 separates the action's
+     * identity from its evidence inputs, and a retry that only ADDS a late rail confirmation is the same
+     * action (its confirmation is discarded, a KNOWN LIMIT asserted by
+     * {@code LateRailPromotionCharacterizationTest} and disclosed in README Limits). Package-visible so a
+     * test can fire it both ways.
+     */
+    static String actionFingerprint(ActionEventRequest r) {
+        return ActaCanonical.encodeField(r.mandateId())
+                + ActaCanonical.encodeField(Integer.toString(r.mandateVersion()))
+                + ActaCanonical.encodeField(r.actionType())
+                + ActaCanonical.encodeField(r.counterpartyId())
+                + ActaCanonical.encodeField(Long.toString(r.amountMinor()))
+                + ActaCanonical.encodeField(r.currency())
+                + ActaCanonical.encodeField(r.railReference())
+                + ActaCanonical.encodeField(r.agentIntentHash())
+                + ActaCanonical.encodeField(r.occurredAt() == null ? null : r.occurredAt().toString());
     }
 
     public synchronized ActaRecord ingest(ActionEventRequest request) {
@@ -191,6 +243,29 @@ public final class ActaStore {
         requirePresent("currency", request.currency());
         requirePresent("counterpartyId", request.counterpartyId());
         requirePresent("actionType", request.actionType());
+        // N3 (2026-09-19): every client string that reaches the canonical facts must be well-formed
+        // UTF-16, because the canonical encoding now REFUSES an unpaired surrogate (it used to be silently
+        // turned into '?', so three different values hashed identically). Refused HERE, before anything is
+        // posted, so the refusal is a 400 with a name and not a 500 from inside the builder.
+        requireWellFormed("mandateId", request.mandateId());
+        requireWellFormed("actionType", request.actionType());
+        requireWellFormed("counterpartyId", request.counterpartyId());
+        requireWellFormed("currency", request.currency());
+        requireWellFormed("railReference", request.railReference());
+        requireWellFormed("agentIntentHash", request.agentIntentHash());
+        requireWellFormed("clientActionRef", request.clientActionRef());
+        if (request.railConfirmation() != null) {
+            requireWellFormed("railConfirmation.railTransactionId", request.railConfirmation().railTransactionId());
+            requireWellFormed("railConfirmation.currency", request.railConfirmation().currency());
+            requireWellFormed("railConfirmation.counterpartyId", request.railConfirmation().counterpartyId());
+        }
+        if (request.humanApproval() != null) {
+            requireWellFormed("humanApproval.approvalId", request.humanApproval().approvalId());
+            requireWellFormed("humanApproval.approverId", request.humanApproval().approverId());
+            requireWellFormed("humanApproval.mandateId", request.humanApproval().mandateId());
+            requireWellFormed("humanApproval.counterpartyId", request.humanApproval().counterpartyId());
+            requireWellFormed("humanApproval.currency", request.humanApproval().currency());
+        }
         refuseIfIdentifierLooksLikePersonalData("counterpartyId", request.counterpartyId());
         if (request.humanApproval() != null) {
             refuseIfIdentifierLooksLikePersonalData("humanApproval.approverId", request.humanApproval().approverId());
@@ -202,12 +277,31 @@ public final class ActaStore {
         // ---- Idempotency (SDK/MCP interface finding): a RETRY must not become a second payment. ----
         String principalIdOrNull = mandateOrNull != null ? mandateOrNull.principalId() : null;
         String clientActionRef = blankToNull(request.clientActionRef());
-        if (clientActionRef != null) {
-            String existing = actaIdByClientActionRef.get(clientActionRefKey(principalIdOrNull, clientActionRef));
+        String clientActionRefKey = clientActionRef == null ? null
+                : clientActionRefKey(principalIdOrNull, request.mandateId(), clientActionRef);
+        String actionFingerprint = clientActionRef == null ? null : actionFingerprint(request);
+        if (clientActionRefKey != null) {
+            WitnessedAction existing = actaIdByClientActionRef.get(clientActionRefKey);
             if (existing != null) {
+                // FIXED 2026-09-19 (finding N4 / attack V13). Until this change ANY repeat of the key
+                // returned the first acta: a second, genuinely DIFFERENT action (vendor-ATTACK / 9,999
+                // after vendor-idem / 3,000 under the same ref) got HTTP 201 with the FIRST acta - never
+                // witnessed, no ledger move, no acta, no error. A key that is re-used for different
+                // content is a conflict, and a notary that answers a conflict with someone else's receipt
+                // is not witnessing. Refused by name, nothing posted, nothing appended.
+                if (!existing.actionFingerprint().equals(actionFingerprint)) {
+                    throw new IngestRefusedException(CLIENT_ACTION_REF_REUSED,
+                            CLIENT_ACTION_REF_REUSED + ": clientActionRef " + clientActionRef + " was already used "
+                                    + "by acta " + existing.actaId() + " for a DIFFERENT action (one or more of mandate "
+                                    + "id/version, actionType, counterpartyId, amountMinor, currency, railReference, "
+                                    + "agentIntentHash, occurredAt differ). A retry must repeat the original request; "
+                                    + "a new action needs a new clientActionRef. Nothing was posted to the ledger and "
+                                    + "no acta was emitted.",
+                            CLIENT_ACTION_REF_REUSED_HTTP_STATUS);
+                }
                 // Return the ORIGINAL acta, byte for byte. No ledger post, no day-bucket increment, no new
                 // chain link - the second request witnessed nothing new.
-                return byId.get(existing);
+                return byId.get(existing.actaId());
             }
         }
 
@@ -316,8 +410,8 @@ public final class ActaStore {
         if (!isBlank(railKey)) {
             railTransactionFirstUsedBy.putIfAbsent(railKey, actaId);
         }
-        if (clientActionRef != null) {
-            actaIdByClientActionRef.putIfAbsent(clientActionRefKey(principalIdOrNull, clientActionRef), actaId);
+        if (clientActionRefKey != null) {
+            actaIdByClientActionRef.putIfAbsent(clientActionRefKey, new WitnessedAction(actaId, actionFingerprint));
         }
 
         actas.add(acta);
@@ -333,6 +427,18 @@ public final class ActaStore {
                             + "posted to the ledger and no acta was emitted. (Before 2026-09-17 20:25 a null "
                             + "currency reached the ledger, mutated two account balances under an account id "
                             + "containing the literal \"null\", and only then failed.)");
+        }
+    }
+
+    /** Refuses a string that is not well-formed UTF-16 (finding N3) BEFORE any ledger mutation. A null
+     *  is not malformed - presence is {@link #requirePresent}'s job. */
+    private static void requireWellFormed(String fieldName, String valueOrNull) {
+        if (!ActaCanonical.isWellFormedUtf16(valueOrNull)) {
+            throw new IngestRefusedException(INGEST_FIELD_MALFORMED,
+                    INGEST_FIELD_MALFORMED + ": " + fieldName + " contains an unpaired UTF-16 surrogate and is not a "
+                            + "well-formed string. The canonical form refuses it (" + ActaCanonical.MALFORMED_STRING_CODE
+                            + "), because the UTF-8 encoder would silently replace it with '?' and two different "
+                            + "values would hash identically. Nothing was posted to the ledger and no acta was emitted.");
         }
     }
 

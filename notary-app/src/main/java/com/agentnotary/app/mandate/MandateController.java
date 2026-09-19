@@ -26,6 +26,7 @@ public class MandateController {
     @PostMapping("/api/mandates")
     @ResponseStatus(HttpStatus.CREATED)
     public Mandate register(@RequestBody MandateRequest request) {
+        refuseIfAnyStringIsMalformed(request);
         refuseIfPrincipalLooksLikePersonalData(request);
         return registry.register(request);
     }
@@ -39,6 +40,7 @@ public class MandateController {
      */
     @PostMapping("/api/mandates/{mandateId}/amend")
     public Mandate amend(@PathVariable String mandateId, @RequestBody MandateRequest request) {
+        refuseIfAnyStringIsMalformed(request);
         refuseIfPrincipalLooksLikePersonalData(request);
         try {
             return registry.amend(mandateId, request);
@@ -46,6 +48,39 @@ public class MandateController {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, e.getMessage());
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+    }
+
+    /**
+     * Finding N3 (2026-09-19), applied at REGISTRATION as well as at action ingest: every string a mandate
+     * carries (principal, agent, each currency, each allow/deny entry) is copied into the signed facts of
+     * every acta that mandate governs, and the canonical form now REFUSES a string that is not well-formed
+     * UTF-16. Without this guard a mandate holding one unpaired surrogate would turn every action under
+     * it into an HTTP 500 from inside the builder; with it the mistake is a {@code 400} with a name, at
+     * the one request that made it.
+     */
+    static void refuseIfAnyStringIsMalformed(MandateRequest request) {
+        refuseIfMalformed("principalId", request.principalId());
+        refuseIfMalformed("agentId", request.agentId());
+        refuseAnyMalformed("allowedCurrencies", request.allowedCurrencies());
+        refuseAnyMalformed("counterpartyAllowList", request.counterpartyAllowList());
+        refuseAnyMalformed("counterpartyDenyList", request.counterpartyDenyList());
+    }
+
+    private static void refuseAnyMalformed(String fieldName, java.util.Set<String> valuesOrNull) {
+        if (valuesOrNull != null) {
+            for (String v : valuesOrNull) {
+                refuseIfMalformed(fieldName, v);
+            }
+        }
+    }
+
+    private static void refuseIfMalformed(String fieldName, String valueOrNull) {
+        if (!com.agentnotary.core.acta.ActaCanonical.isWellFormedUtf16(valueOrNull)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "INGEST_FIELD_MALFORMED: " + fieldName + " contains an unpaired UTF-16 surrogate and is not a "
+                            + "well-formed string; the canonical form refuses it ("
+                            + com.agentnotary.core.acta.ActaCanonical.MALFORMED_STRING_CODE + "). Nothing was registered.");
         }
     }
 

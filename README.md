@@ -296,12 +296,29 @@ including through the packaged `acta-verify.jar`.
   lowercase currency code against a mandate allowing `USD` fails `CURRENCY_NOT_ALLOWED`. Safe direction,
   but it is a false FAIL and will break real gateway payloads (case PASS-4, still open). Unlike
   counterparty and principal identifiers, currency is NOT normalised.
-- **Idempotency needs EITHER a `clientActionRef` OR a rail transaction id (changed 2026-09-17).** Send
-  a `clientActionRef` — your own key for this action — and a repeat of the same (principal,
-  clientActionRef) returns the ORIGINAL acta, with no second ledger effect and no second day-bucket
-  increment. It is optional and it is inside the signed facts. **Without it, and without a rail
-  transaction id, a retried `POST /api/actions` still produces a second acta and a second debit**, which
-  is exactly what a timeout-and-retry does to any HTTP client. Send the ref.
+- **Idempotency needs EITHER a `clientActionRef` OR a rail transaction id (changed 2026-09-17; key and
+  conflict rule fixed 2026-09-19).** Send a `clientActionRef` — your own key for this action — and a
+  byte-identical repeat under the same (principal, mandate, clientActionRef) returns the ORIGINAL acta,
+  with no second ledger effect and no second day-bucket increment. It is optional and it is inside the
+  signed facts. **The key is scoped per MANDATE and the ref is opaque bytes**: one principal's
+  `invoice-1` under two mandates is two actions, and `INVOICE-1` is not `invoice-1` (until 2026-09-19
+  both collapsed onto the first acta). **A repeat of the same key with DIFFERENT action content**
+  (mandate id or version, action type, counterparty, amount, currency, rail reference, intent hash,
+  `occurredAt`) **is REFUSED — HTTP 409 `CLIENT_ACTION_REF_REUSED`, nothing posted, no acta** (until
+  2026-09-19 it silently returned the first acta and the second action was never witnessed). A repeat
+  that only ADDS evidence (a rail confirmation) is the same action and returns the original — see the
+  late-rail limit below. **Without a ref, and without a rail transaction id, a retried
+  `POST /api/actions` still produces a second acta and a second debit**, which is exactly what a
+  timeout-and-retry does to any HTTP client. Send the ref.
+- **A string that is not well-formed UTF-16 is refused at ingest, `INGEST_FIELD_MALFORMED` (added
+  2026-09-19).** Every client string that reaches the signed facts (identifiers, currency, rail
+  reference, intent hash, `clientActionRef`, rail-confirmation and approval fields, and every string a
+  mandate carries) is checked for unpaired surrogates and refused with a 400 by name. Reason: the UTF-8
+  encoder silently turns an unpaired surrogate into `?`, so a lone surrogate and a literal `?` hashed
+  identically under v3 (measured 2026-09-17, attack V6). The canonical encoding now refuses such a
+  string instead of substituting, and the two HTTP entry points refuse it first so the mistake is a 400
+  at the request that made it, not a 500 later. Well-formed non-ASCII text, including astral characters
+  such as emoji, is unaffected.
 - **A TAIL-truncated chain is still invisible without a published head (narrowed 2026-09-17).**
   `ChainAuditor` now requires `chainSeq` to run 1..N with no gaps, so a record deleted from the MIDDLE, a
   reordering, or a missing genesis record all fail `CHAIN_SEQ_NOT_CONTIGUOUS` — at the previous build a
@@ -341,7 +358,8 @@ including through the packaged `acta-verify.jar`.
 - **A FAILING acta still returns HTTP 201.** A client that checks only the status code treats a refused
   payment as accepted; the verdicts in the body are the answer. Deliberately unchanged in this pass —
   it is a client-contract decision, not a hardening one. Note the contrast with the refusals above, which
-  are 400s: an action that VIOLATES a rule is witnessed, an input that is not a well-formed action is not.
+  are 400s (409 for a re-used `clientActionRef`): an action that VIOLATES a rule is witnessed, an input
+  that is not a well-formed action is not.
 - **The stored acta carries NO `CHAIN_CONTINUITY` verdict, by design (changed 2026-09-17).** A freshly
   sealed acta cannot check its own chain link — there is no independent source at sealing time — so it
   carries `CHAIN_CONTINUITY_UNVERIFIED` and reports `CHAIN_CONTINUITY` in `unperformedChecks()`. **Do not
@@ -366,7 +384,8 @@ including through the packaged `acta-verify.jar`.
   files. A deny list `{"scammer-x","vendor-z"}` was likewise indistinguishable from
   `{"scammer-x,vendor-z"}`, so an acta could display a list the principal never signed. **Every field is
   now length-prefixed** (`9:scammer-x`), null is a distinct marker, and a set emits its element count, so
-  the encoding is uniquely decodable by construction. **v1 and v2 actas are refused by name with
+  the encoding is uniquely decodable by construction over every well-formed string (an unpaired
+  surrogate is refused rather than encoded, see `INGEST_FIELD_MALFORMED` above). **v1 and v2 actas are refused by name with
   `ACTA_FORMAT_UNSUPPORTED`** rather than re-hashed, because a v2 signature proves less than it appears
   to. Any acta produced before 2026-09-17 20:25 must be re-notarized.
 - **Notary timestamps are whole seconds, and they round UP.** `notaryTimestamp` and `railTimestamp` carry
@@ -378,7 +397,12 @@ including through the packaged `acta-verify.jar`.
   signed facts, so a published `coreHash` is no longer a commitment an outsider can confirm by guessing a
   (principal, counterparty, amount) triple. The sealed hash commits to the SHA-256 DIGEST of the verdicts
   rather than their text, so walking a chain no longer discloses the amounts and counterparty ids carried
-  in every later acta's verdict strings. Ledger identities are named `{scope, idRef, currency}` fields,
+  in every later acta's verdict strings — and since 2026-09-19 the offline verifier recomputes that
+  sealed hash over the `verdicts[]` array the file CARRIES and compares it to the re-derived set, so an
+  edited verdict detail, flag or code on a stored acta fails `HASH_INTEGRITY` by name
+  (`STORED_VERDICTS_MISMATCH` / `CHAIN_HASH_TAMPERED`). Until then the offline path never read the
+  carried array: a forged `verdicts[]` under a valid signature printed `OVERALL: PASS` (measured
+  2026-09-17, attack V7). Ledger identities are named `{scope, idRef, currency}` fields,
   and `bodyErasedAt` is reserved for a future erasure mechanism. **None of this makes an acta safe to
   hand to a COUNTERPARTY**: one acta still contains the principal's balance before and after, its spend
   so far that day, its caps, and the entire counterparty allow/deny list, all in plain text. Selective
@@ -427,5 +451,17 @@ Added by the 2026-09-17 20:25 beta-2 pass, each one a permanent guard for an ope
 | `LoopbackBindingTest` | `server.address: 127.0.0.1` on the packaged resource, and the README disclosure |
 | `ActaVerifyCliHeaderOrderTest` | O13 - the file's own claims never printed above the integrity verdict |
 | `ActaTamperAdversarialTest#noInputPathEmitsSigned` | no input matrix (96 combinations) can emit the grade `SIGNED` |
+
+Added by the 2026-09-19 pass, each one a permanent guard for a finding of the 2026-09-17 21:45
+fresh-context re-verification:
+
+| test class | guards |
+|---|---|
+| `StoredVerdictsSealedHashGateTest` | N1 - the carried `verdicts[]` array is gated by the sealed hash and the signature (detail / flag / code / removal, each on the JSON text) |
+| `ActaCanonicalCollisionTest#changingOneVerdict_changesTheSealedHash_M3Guard` | N2 - the test mutant M3 should have failed: the verdict digest is inside the sealed hash, field by field |
+| `ActaCanonicalUnpairedSurrogateTest` | N3 - an unpaired surrogate is refused by name, never collapsed onto `?`; the offline verifier fails closed on one |
+| `MalformedIdentifierIngestGuardTest` | N3 at the two HTTP entry points: refused 400 before any mutation; a real astral character still goes through and verifies |
+| `ClientActionRefContentAndScopeTest` | N4 - a re-used ref with different content is refused, nothing moves; N5 - the key is per mandate and the ref is opaque |
+| `IngestRefusalHttpStatusTest` | N4 - the 409 / 400 mapping, both branches |
 
 Every one of these fires BOTH ways where an outcome pair exists: the fix-and-the-guard, not just the fix.

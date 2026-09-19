@@ -15,9 +15,12 @@ import java.util.List;
  */
 public final class ActaOfflineVerifier {
 
-    /** {@code hashIntegrityOk}: the record's content (facts + verdicts) has not been altered since it was
-     *  sealed. {@code signatureOk}: the ML-DSA signature verifies under the supplied public key AND that
-     *  key matches the one the acta itself declares (a mismatch is reported, not silently ignored). */
+    /** {@code hashIntegrityOk}: the record's content (facts + the verdicts[] it CARRIES) has not been
+     *  altered since it was sealed - since 2026-09-19 the carried array is what the sealed hash is
+     *  recomputed over, and a carried array that differs from the re-derived one is reported as
+     *  {@code STORED_VERDICTS_MISMATCH} (finding N1). {@code signatureOk}: the ML-DSA signature verifies
+     *  under the supplied public key AND that key matches the one the acta itself declares (a mismatch is
+     *  reported, not silently ignored). */
     public record Outcome(List<Verdict> recomputedVerdicts, boolean hashIntegrityOk, String hashIntegrityDetail,
                           boolean signatureOk, String signatureDetail, boolean overallPass) {
     }
@@ -68,7 +71,20 @@ public final class ActaOfflineVerifier {
                     "signature not checked: " + formatRejection, false);
         }
 
-        String facts = ActaCanonical.canonicalFacts(record);
+        // N3 (2026-09-19): the canonical form now REFUSES a string that is not well-formed UTF-16 (an
+        // unpaired surrogate, which the UTF-8 encoder would silently turn into '?'). A stored acta that
+        // carries one cannot be re-hashed honestly, so this fails CLOSED by name instead of throwing out
+        // of verify() - the same shape as the format refusal above.
+        String facts;
+        String storedVerdictsDigest;
+        try {
+            facts = ActaCanonical.canonicalFacts(record);
+            storedVerdictsDigest = ActaCanonical.canonicalVerdictsDigest(
+                    record.verdicts() == null ? List.of() : record.verdicts());
+        } catch (IllegalArgumentException malformed) {
+            String reason = malformed.getMessage() == null ? ActaCanonical.MALFORMED_STRING_CODE : malformed.getMessage();
+            return new Outcome(List.of(), false, reason, false, "signature not checked: " + reason, false);
+        }
         String recomputedCoreHash = ActaCanonical.coreHash(facts);
 
         MandateSnapshot mandateOrNull = "UNKNOWN".equals(record.mandateSnapshot().mandateId()) ? null : record.mandateSnapshot();
@@ -89,13 +105,28 @@ public final class ActaOfflineVerifier {
 
         // Reconstruct the SAME placeholder chain-continuity verdict ActaBuilder stored at CREATION time.
         // That exact value is what is baked into the originally-sealed hash, so we need it, unchanged, to
-        // recompute a comparable sealed hash below. It is never shown to the caller: the displayed
-        // CHAIN_CONTINUITY verdict is the REAL, recomputed one further down.
+        // compare the re-derived set against the carried one below. It is never shown to the caller: the
+        // displayed CHAIN_CONTINUITY verdict is the REAL, recomputed one further down.
         Verdict placeholderChainAtCreation = InvariantVerifier.chainUnverifiedAtCreation(record.previousHash());
-        String verdictsDigestAsOriginallySealed = ActaCanonical.canonicalVerdictsDigest(List.of(
+        String rederivedVerdictsDigest = ActaCanonical.canonicalVerdictsDigest(List.of(
                 moneyConservation, noOverdraft, mandateRespected, approvalValid, railMatch, placeholderChainAtCreation));
+
+        // FIXED 2026-09-19 (fresh-context verification of 2026-09-17 21:45, finding N1 / attack V7 /
+        // mutation survivor M3). Until this change the sealed hash was recomputed over the six RE-DERIVED
+        // verdicts and record.verdicts() was never read, so the verdicts[] array the file CARRIES - the
+        // array an acta displays, and what ActaRecord.allPass() ANDs - was covered by nothing on this
+        // path. Measured on the packaged jar: a rewritten detail, a flipped pass flag and a rewritten
+        // code each printed HASH_INTEGRITY PASS / SIGNATURE PASS / OVERALL: PASS, exit 0. And with the
+        // verdict digest REMOVED from sealedHash altogether (mutant M3) all 231 tests still passed.
+        //
+        // Now: (1) the sealed hash is recomputed over the verdicts the file CARRIES, so the signature
+        // gates that array (an edited array -> CHAIN_HASH_TAMPERED); and (2) the carried digest is
+        // compared to the re-derived digest as its own named failure, STORED_VERDICTS_MISMATCH, so the
+        // caller learns WHICH thing is wrong: the array is not what was sealed, or it was sealed as-is
+        // but this build's rules no longer re-derive it. Both are integrity failures.
+        boolean storedVerdictsMatchRederived = storedVerdictsDigest.equals(rederivedVerdictsDigest);
         String recomputedSealedHash = ActaCanonical.sealedHash(record.previousHash(), recomputedCoreHash,
-                verdictsDigestAsOriginallySealed);
+                storedVerdictsDigest);
 
         // The REAL chain-continuity check: (a) does the record's own declared hash match what its own
         // content recomputes to (catches content/verdict tampering, always meaningful), and (b) - ONLY
@@ -121,11 +152,21 @@ public final class ActaOfflineVerifier {
                 moneyConservation, noOverdraft, mandateRespected, approvalValid, railMatch, chainContinuity);
 
         boolean coreHashOk = recomputedCoreHash.equals(record.coreHash());
-        boolean hashIntegrityOk = coreHashOk && chainContinuity.pass();
+        boolean hashIntegrityOk = coreHashOk && storedVerdictsMatchRederived && chainContinuity.pass();
         boolean chainLinkageIndependentlyVerified = previousActaOrNull != null || record.chainSeq() == 1;
         String hashIntegrityDetail;
         if (!coreHashOk) {
             hashIntegrityDetail = "CORE_HASH_MISMATCH: declared " + record.coreHash() + " recomputed " + recomputedCoreHash;
+        } else if (!storedVerdictsMatchRederived) {
+            hashIntegrityDetail = "STORED_VERDICTS_MISMATCH: the verdicts[] this acta carries (digest "
+                    + storedVerdictsDigest + ") are not the verdicts its own facts re-derive to (digest "
+                    + rederivedVerdictsDigest + "); "
+                    + (chainContinuity.pass()
+                            ? "the sealed hash over the carried array still recomputes, so the notary sealed "
+                                    + "this array as-is but this build's rules no longer re-derive it - treat the "
+                                    + "carried verdicts as unverified"
+                            : "and the sealed hash over the carried array does NOT recompute "
+                                    + "(CHAIN_HASH_TAMPERED), so the carried array is not what the notary signed");
         } else if (!chainLinkageIndependentlyVerified) {
             hashIntegrityDetail = "core hash recomputes: " + recomputedCoreHash + "; sealed hash recomputes: "
                     + chainContinuity.pass() + " (NO previous acta supplied -- chain LINKAGE to a real prior "
