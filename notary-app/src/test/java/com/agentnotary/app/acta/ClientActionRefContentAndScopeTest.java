@@ -147,24 +147,36 @@ class ClientActionRefContentAndScopeTest {
         assertEquals(1, store.all().size());
     }
 
-    /** DECISION PINNED (stated in the handoff): a retry that only ADDS evidence - a late rail
-     *  confirmation - is the SAME action, so it returns the original; the evidence is discarded, which is
-     *  the KNOWN LIMIT {@code LateRailPromotionCharacterizationTest} already asserts. Evidence attachments
-     *  are not part of the content comparison; the action's identity fields are. */
+    /**
+     * <b>DECISION REVERSED 2026-09-20 (open-list item R1 of the 2026-09-19 verification) - READ THIS.</b>
+     * This test used to PIN the opposite decision: a retry that only ADDS evidence returned the
+     * original acta and the evidence was discarded. The independent verifier measured what that
+     * costs (its rows 46 and 53): a client that obtains the human approval after a FAILING attempt
+     * and resubmits gets 201 and the same failing acta back, its approval absorbed, with no code and
+     * no error - "the worst residual". The evidence inputs are CONTENTS of the record under
+     * ACTA-SPEC section 3, so the request is now REFUSED by name instead of being answered with
+     * someone else's bytes. The action's identity fields are still the only thing
+     * {@code actionFingerprint} compares; the evidence is compared separately, which is what makes
+     * the refusal specific.
+     */
     @Test
-    void aRetryThatOnlyAddsRailEvidence_stillReturnsTheOriginal_KNOWN_LIMIT(@TempDir Path keyDir) {
+    void aRetryThatOnlyAddsRailEvidence_isRefusedByName_insteadOfSilentlyDroppingIt(@TempDir Path keyDir) {
         MandateRegistry registry = new MandateRegistry();
         ActaStore store = newStore(keyDir, registry, new LedgerBook());
         Mandate m = registry.register(mandate("acme-corp"));
 
         ActaRecord declared = store.ingest(action(m, "vendor-a", 3_000L, "idem-1"));
-        ActaRecord withEvidence = store.ingest(new ActionEventRequest(m.mandateId(), m.version(), "pay",
-                "vendor-a", 3_000L, "USD", "rail-ref", "intent-hash", null, Instant.now(),
-                new ActionEventRequest.RailConfirmationRequest("rail-tx-1", 3_000L, "USD", "vendor-a"), null,
-                "idem-1"));
 
-        assertSame(declared, withEvidence);
-        assertEquals("DECLARED", withEvidence.evidenceGrade(), "KNOWN LIMIT: the late evidence does not raise the grade");
+        com.agentnotary.app.ingest.IngestRefusedException refusal = org.junit.jupiter.api.Assertions
+                .assertThrows(com.agentnotary.app.ingest.IngestRefusedException.class,
+                        () -> store.ingest(new ActionEventRequest(m.mandateId(), m.version(), "pay",
+                                "vendor-a", 3_000L, "USD", "rail-ref", "intent-hash", null, Instant.now(),
+                                new ActionEventRequest.RailConfirmationRequest("rail-tx-1", 3_000L, "USD",
+                                        "vendor-a"), null, "idem-1")));
+
+        assertEquals("CLIENT_ACTION_REF_EVIDENCE_DIFFERS", refusal.code(), refusal.getMessage());
+        assertEquals("DECLARED", declared.evidenceGrade(),
+                "KNOWN LIMIT, UNCHANGED: late evidence still does not raise the grade of a sealed acta");
         assertEquals(1, store.all().size());
     }
 
@@ -214,10 +226,21 @@ class ClientActionRefContentAndScopeTest {
         assertEquals(2, store.all().size());
     }
 
-    /** Two principals may still each use {@code invoice-1} (the pre-existing guarantee, re-pinned after
-     *  the key change), and the PRINCIPAL half of the key is still normalised. */
+    /**
+     * Two principals may still each use {@code invoice-1} (the pre-existing guarantee, re-pinned
+     * after the key change).
+     *
+     * <p><b>UPDATED 2026-09-20 (open-list item R2) - READ THIS.</b> The three unit assertions below
+     * used to call a THREE-argument key helper, and one of them asserted that the PRINCIPAL half of
+     * the key was normalised. R2 removes the principal from the key entirely: it came from the
+     * mandate lookup, and a lookup that MISSES (an unknown mandate version) made it fall back to
+     * {@code UNKNOWN_PRINCIPAL} and fork the key, which let a second acta be witnessed under a
+     * reference already in use. The ingest-level guarantee this test exists for is UNCHANGED and
+     * still asserted above the unit lines: two principals hold different mandate ids, so scoping by
+     * mandate id alone keeps them independent.
+     */
     @Test
-    void twoPrincipals_stillIndependent_andThePrincipalHalfIsStillNormalised(@TempDir Path keyDir) {
+    void twoPrincipals_stillIndependent_andTheKeyIsScopedByMandateAndRefOnly(@TempDir Path keyDir) {
         MandateRegistry registry = new MandateRegistry();
         ActaStore store = newStore(keyDir, registry, new LedgerBook());
         Mandate a = registry.register(mandate("acme-corp"));
@@ -228,12 +251,12 @@ class ClientActionRefContentAndScopeTest {
         assertNotEquals(first.actaId(), second.actaId());
         assertEquals(2, store.all().size());
 
-        assertEquals(ActaStore.clientActionRefKey("Acme-Corp", "mandate-1", "x"),
-                ActaStore.clientActionRefKey("acme-corp", "mandate-1", "x"), "principal is normalised");
-        assertNotEquals(ActaStore.clientActionRefKey("acme-corp", "mandate-1", "x"),
-                ActaStore.clientActionRefKey("acme-corp", "mandate-2", "x"), "mandate id is in the key");
-        assertNotEquals(ActaStore.clientActionRefKey("acme-corp", "mandate-1", "x"),
-                ActaStore.clientActionRefKey("acme-corp", "mandate-1", "X"), "the ref is NOT case-folded");
+        assertEquals(ActaStore.clientActionRefKey("mandate-1", "x"),
+                ActaStore.clientActionRefKey("mandate-1", "x"), "same inputs, same key");
+        assertNotEquals(ActaStore.clientActionRefKey("mandate-1", "x"),
+                ActaStore.clientActionRefKey("mandate-2", "x"), "mandate id is in the key");
+        assertNotEquals(ActaStore.clientActionRefKey("mandate-1", "x"),
+                ActaStore.clientActionRefKey("mandate-1", "X"), "the ref is NOT case-folded");
     }
 
     /** The content fingerprint, fired both ways at unit level: identical requests agree, an amount change

@@ -96,64 +96,87 @@ public final class ChainAuditor {
         String expectedPrev = ActaCanonical.GENESIS_HASH;
         long expectedSeq = 1L;
         for (ActaRecord r : recordsInSeqOrder) {
-            String formatRejection = ActaCanonical.formatRejectionReasonOrNull(r);
-            if (formatRejection != null) {
-                links.add(new LinkResult(r.chainSeq(), false, formatRejection));
-                return broken(links, r.chainSeq(), recordsInSeqOrder.size());
-            }
-
-            // O6 / N11: the sequence must be contiguous from 1, checked BEFORE anything else about this
-            // record, because a gap means a record is missing and no amount of per-record integrity says
-            // anything about the records that are not there.
-            if (r.chainSeq() != expectedSeq) {
-                links.add(new LinkResult(r.chainSeq(), false,
-                        "CHAIN_SEQ_NOT_CONTIGUOUS: expected chainSeq " + expectedSeq + " at position "
-                                + expectedSeq + " of the log but this record declares " + r.chainSeq()
-                                + ". A chain whose sequence is not 1..N with no gaps has had records "
-                                + "removed, reordered or inserted."));
-                return broken(links, r.chainSeq(), recordsInSeqOrder.size());
-            }
-
-            // Recompute the FACTS, never trust the declared coreHash.
-            String recomputedCoreHash = ActaCanonical.coreHash(ActaCanonical.canonicalFacts(r));
-            if (!recomputedCoreHash.equals(r.coreHash())) {
-                links.add(new LinkResult(r.chainSeq(), false,
-                        "RECORD_FACTS_TAMPERED: declared coreHash " + r.coreHash()
-                                + " but this record's own facts recompute to " + recomputedCoreHash));
-                return broken(links, r.chainSeq(), recordsInSeqOrder.size());
-            }
-
-            String verdictsDigest = ActaCanonical.canonicalVerdictsDigest(r.verdicts());
-            String recomputedHash = ActaCanonical.sealedHash(r.previousHash(), recomputedCoreHash, verdictsDigest);
-            Verdict v = InvariantVerifier.chainContinuity(expectedPrev, r.previousHash(), r.hash(), recomputedHash);
-            if (!v.pass()) {
-                links.add(new LinkResult(r.chainSeq(), false, v.detail()));
-                return broken(links, r.chainSeq(), recordsInSeqOrder.size());
-            }
-
-            if (publicKeyX509OrNull != null) {
-                boolean signatureOk;
-                try {
-                    signatureOk = BcMlDsaSigner.verifyStatic(ActaCanonical.signatureMessage(r.hash()),
-                            Base64.getDecoder().decode(r.signatureBase64()), publicKeyX509OrNull);
-                } catch (RuntimeException e) {
-                    signatureOk = false;
-                }
-                if (!signatureOk) {
-                    links.add(new LinkResult(r.chainSeq(), false,
-                            "SIGNATURE_INVALID: the stored signature does not verify under the supplied "
-                                    + "notary public key"));
+            // FIXED 2026-09-20 (open-list item R6 of the 2026-09-19 verification). A stored row
+            // holding a string that is not well-formed UTF-16 made the canonical form throw
+            // IllegalArgumentException (CANONICAL_STRING_MALFORMED) and that exception propagated
+            // out of the audit. An audit is a REPORTING function: a caller asks it whether the
+            // chain is intact, and a function that throws where it should answer BROKEN turns a
+            // detectable bad row into a stack trace, and - in a loop over several chains - aborts
+            // the whole audit at the first bad row. The ingest path refuses such a value today
+            // (finding N3), so this covers a row written before that guard existed or written by
+            // something other than this app, which is exactly what a persisted store will hand
+            // back. The answer is BROKEN at this seq, naming the reason the canonical form gave.
+            try {
+                LinkResult link = checkOneRecord(r, expectedPrev, expectedSeq, publicKeyX509OrNull);
+                links.add(link);
+                if (!link.intact()) {
                     return broken(links, r.chainSeq(), recordsInSeqOrder.size());
                 }
+            } catch (IllegalArgumentException malformedRow) {
+                links.add(new LinkResult(r.chainSeq(), false,
+                        "RECORD_UNREADABLE: this stored record could not be re-canonicalised, so no "
+                                + "statement can be made about its integrity: " + malformedRow.getMessage()));
+                return broken(links, r.chainSeq(), recordsInSeqOrder.size());
             }
-
-            links.add(new LinkResult(r.chainSeq(), true, v.detail()
-                    + "; facts recompute to the declared coreHash"
-                    + (publicKeyX509OrNull != null ? "; signature verifies" : "; signature NOT checked (no key supplied)")));
             expectedPrev = r.hash();
             expectedSeq++;
         }
         return new AuditResult(AuditState.INTACT, true, links.size(), null, (long) recordsInSeqOrder.size(), links);
+    }
+
+    /** One record's checks, in order. Returns a FAILING {@link LinkResult} for every defect it can
+     *  name; throws only what the canonical form throws, which {@link #audit} turns into BROKEN. */
+    private static LinkResult checkOneRecord(ActaRecord r, String expectedPrev, long expectedSeq,
+                                             byte[] publicKeyX509OrNull) {
+        String formatRejection = ActaCanonical.formatRejectionReasonOrNull(r);
+        if (formatRejection != null) {
+            return new LinkResult(r.chainSeq(), false, formatRejection);
+        }
+
+            // O6 / N11: the sequence must be contiguous from 1, checked BEFORE anything else about this
+            // record, because a gap means a record is missing and no amount of per-record integrity says
+            // anything about the records that are not there.
+        if (r.chainSeq() != expectedSeq) {
+            return new LinkResult(r.chainSeq(), false,
+                    "CHAIN_SEQ_NOT_CONTIGUOUS: expected chainSeq " + expectedSeq + " at position "
+                            + expectedSeq + " of the log but this record declares " + r.chainSeq()
+                            + ". A chain whose sequence is not 1..N with no gaps has had records "
+                            + "removed, reordered or inserted.");
+        }
+
+            // Recompute the FACTS, never trust the declared coreHash.
+        String recomputedCoreHash = ActaCanonical.coreHash(ActaCanonical.canonicalFacts(r));
+        if (!recomputedCoreHash.equals(r.coreHash())) {
+            return new LinkResult(r.chainSeq(), false,
+                    "RECORD_FACTS_TAMPERED: declared coreHash " + r.coreHash()
+                            + " but this record's own facts recompute to " + recomputedCoreHash);
+        }
+
+        String verdictsDigest = ActaCanonical.canonicalVerdictsDigest(r.verdicts());
+        String recomputedHash = ActaCanonical.sealedHash(r.previousHash(), recomputedCoreHash, verdictsDigest);
+        Verdict v = InvariantVerifier.chainContinuity(expectedPrev, r.previousHash(), r.hash(), recomputedHash);
+        if (!v.pass()) {
+            return new LinkResult(r.chainSeq(), false, v.detail());
+        }
+
+        if (publicKeyX509OrNull != null) {
+            boolean signatureOk;
+            try {
+                signatureOk = BcMlDsaSigner.verifyStatic(ActaCanonical.signatureMessage(r.hash()),
+                        Base64.getDecoder().decode(r.signatureBase64()), publicKeyX509OrNull);
+            } catch (RuntimeException e) {
+                signatureOk = false;
+            }
+            if (!signatureOk) {
+                return new LinkResult(r.chainSeq(), false,
+                        "SIGNATURE_INVALID: the stored signature does not verify under the supplied "
+                                + "notary public key");
+            }
+        }
+
+        return new LinkResult(r.chainSeq(), true, v.detail()
+                + "; facts recompute to the declared coreHash"
+                + (publicKeyX509OrNull != null ? "; signature verifies" : "; signature NOT checked (no key supplied)"));
     }
 
     private static AuditResult broken(List<LinkResult> links, long brokenAtSeq, int totalRecords) {

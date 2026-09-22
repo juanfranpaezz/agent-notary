@@ -234,8 +234,25 @@ including through the packaged `acta-verify.jar`.
   `ActaStore`) behind the same interfaces a database-backed implementation would need, so swapping in
   Postgres later (Phase 1) does not change any caller. Restarting the process loses every mandate,
   posting and acta. There is no persistence yet.
-- **Single notary key, no HSM/KMS.** The private key is a plain file on disk (base64 PKCS8), readable
-  by whatever OS user runs the process. No OS-level file permission hardening is applied. Phase 2 work.
+- **Single notary key, no HSM/KMS, and NO PASSPHRASE ON THE PRIVATE KEY FILE.** The private key is a
+  plain file on disk (base64 PKCS8). It is not encrypted, it is not passphrase-wrapped, and nothing
+  in this build asks for a secret before using it. That is a deliberate choice, not an oversight: a
+  passphrase has to live somewhere, and a passphrase typed into a prompt, stored beside the key or
+  read from an environment variable moves the secret rather than protecting it, while making the
+  notary unable to restart unattended. **What actually protects this key at rest is full-disk
+  encryption of the machine it sits on.** If that machine's disk is not encrypted, the key is
+  readable by anyone who gets the disk, and no other control in this build changes that. Since
+  2026-09-20 the file is tightened to owner-only (`rw-------`) where the filesystem supports POSIX
+  permissions; on Windows/NTFS, where the key ceremony actually runs, no POSIX permissions exist and
+  the app SAYS SO on every start (`Notary private key file permissions: NOT_HARDENED: ...`) instead
+  of implying a protection it does not have. A real answer - an HSM, a KMS, or an OS keystore - is
+  Phase 2 work.
+- **A half key pair is now a refusal to start, not a silent new identity.** Until 2026-09-20 a key
+  directory holding only one of the two files made the notary mint a FRESH pair and carry on, so a
+  private key lost to a partial restore or an interrupted copy silently changed the notary's
+  identity and every acta signed before that moment stopped verifying against the published
+  fingerprint. Exactly one half present is now an `IllegalStateException` at startup naming both
+  files. An EMPTY directory still mints a pair, which is what the key ceremony and the demo need.
 - **No witnesses or replicas.** Nobody but this one notary process holds a copy of the chain; there is
   no daily-head countersignature by an external party yet (`ACTA-SPEC-v0.md` section 1, "Witnesses").
 - **No external trust anchor for the notary's own key.** Signature verification (both server-side

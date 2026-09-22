@@ -49,9 +49,18 @@ import org.junit.jupiter.api.io.TempDir;
  * <b>no ledger effect</b>. Until then the honest instruction to a design partner is: submit the action
  * ONCE, with the confirmation if you have it, and accept {@code DECLARED} if you do not.
  *
- * <p>NOTE: with a {@code clientActionRef} the double debit does NOT happen - the retry returns the
- * original acta - but the grade then does not rise either, which is a different shape of the same
- * unsolved problem. Both branches are asserted here.
+ * <p><b>UPDATED 2026-09-20 (open-list item R1 of the 2026-09-19 verification) - READ THIS.</b> The
+ * second method below USED TO ASSERT that a re-ingest under the SAME {@code clientActionRef} with a
+ * late rail confirmation returned the original acta and silently discarded the confirmation. That
+ * is exactly the behaviour R1 changes, and the header above always said this test would go red the
+ * day someone implemented it. It did. The method now asserts the REFUSAL
+ * ({@code CLIENT_ACTION_REF_EVIDENCE_DIFFERS}, HTTP 409) and, unchanged, that the grade still does
+ * not rise, because a refusal is not a promotion either: the underlying problem - an acta seals its
+ * evidence at signing time and there is no amendment record - is STILL OPEN. What changed is that
+ * the client is now TOLD instead of having its evidence absorbed in silence.
+ *
+ * <p>The FIRST method is untouched: with no {@code clientActionRef} the double debit and the two
+ * unlinked actas are still exactly what happens.
  */
 class LateRailPromotionCharacterizationTest {
 
@@ -109,10 +118,13 @@ class LateRailPromotionCharacterizationTest {
                 "KNOWN LIMIT: one real payment of 50,000 consumed 100,000 of the principal's daily cap");
     }
 
-    /** The other branch: WITH an idempotency key the double debit disappears, but so does the promotion.
-     *  Stated so the workaround is not mistaken for a fix either. */
+    /** The other branch, REWRITTEN 2026-09-20 (item R1): WITH an idempotency key there is still no
+     *  double debit, the grade still does not rise - and the client is now REFUSED BY NAME instead
+     *  of getting a 201 that quietly swallows the confirmation it just sent. The KNOWN LIMIT this
+     *  class exists for is unchanged and still open: an acta seals its evidence at signing time. */
     @Test
-    void withAClientActionRef_thereIsNoDoubleDebitButAlsoNoPromotion_KNOWN_LIMIT(@TempDir Path keyDir) {
+    void withAClientActionRef_theLateConfirmationIsRefusedByName_andTheGradeStillDoesNotRise_KNOWN_LIMIT(
+            @TempDir Path keyDir) {
         MandateRegistry registry = new MandateRegistry();
         LedgerBook ledger = new LedgerBook();
         ActaStore store = newStore(keyDir, registry, ledger);
@@ -122,16 +134,20 @@ class LateRailPromotionCharacterizationTest {
                 "vendor-a", 50_000L, "USD", "rail-ref", "intent-hash", null, null, null, null, "invoice-7"));
         long afterDeclared = ledger.balanceOf("principal:acme-corp:USD");
 
-        ActaRecord secondAttempt = store.ingest(new ActionEventRequest(m.mandateId(), m.version(), "pay",
-                "vendor-a", 50_000L, "USD", "rail-ref", "intent-hash", null, Instant.now(),
-                new ActionEventRequest.RailConfirmationRequest("rail-tx-1", 50_000L, "USD", "vendor-a"), null,
-                "invoice-7"));
+        com.agentnotary.app.ingest.IngestRefusedException refusal = org.junit.jupiter.api.Assertions
+                .assertThrows(com.agentnotary.app.ingest.IngestRefusedException.class,
+                        () -> store.ingest(new ActionEventRequest(m.mandateId(), m.version(), "pay",
+                                "vendor-a", 50_000L, "USD", "rail-ref", "intent-hash", null, Instant.now(),
+                                new ActionEventRequest.RailConfirmationRequest("rail-tx-1", 50_000L, "USD",
+                                        "vendor-a"), null, "invoice-7")));
 
-        assertEquals(declared.actaId(), secondAttempt.actaId(), "no second acta: the money is safe");
+        assertEquals("CLIENT_ACTION_REF_EVIDENCE_DIFFERS", refusal.code(), refusal.getMessage());
+        assertEquals(409, refusal.httpStatus());
         assertEquals(afterDeclared, ledger.balanceOf("principal:acme-corp:USD"), "no second debit");
-        assertEquals("DECLARED", secondAttempt.evidenceGrade(),
-                "KNOWN LIMIT: and the grade does NOT rise - the confirmation the client just supplied is "
-                        + "silently discarded. A grade-amendment record is what actually closes this.");
+        assertEquals("DECLARED", declared.evidenceGrade(),
+                "KNOWN LIMIT, UNCHANGED: the grade does NOT rise. The client is now told so instead of "
+                        + "being handed a 201 with its confirmation discarded, but only a grade-amendment "
+                        + "record actually closes this.");
         assertTrue(store.all().size() == 1);
     }
 }

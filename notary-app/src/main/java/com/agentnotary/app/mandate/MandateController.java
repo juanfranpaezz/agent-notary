@@ -1,10 +1,14 @@
 package com.agentnotary.app.mandate;
 
+import com.agentnotary.app.ingest.IngestController;
+import com.agentnotary.app.ingest.IngestRefusedException;
 import com.agentnotary.core.mandate.MandateRegistry;
 import com.agentnotary.core.model.Mandate;
 import com.agentnotary.core.model.MandateRequest;
 import java.util.List;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -13,7 +17,19 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
-/** Mandate registration and amendment (ACTA-SPEC-v0.md section 2). Immutable, versioned. */
+/**
+ * Mandate registration and amendment (ACTA-SPEC-v0.md section 2). Immutable, versioned.
+ *
+ * <p><b>FIXED 2026-09-20 (open-list item R3 of the 2026-09-19 verification, its rows 41 and 42).</b>
+ * The two input refusals on this path threw a {@code ResponseStatusException}, whose reason Spring
+ * hides by default ({@code server.error.include-message=never}), so the wire carried the bare
+ * {@code {"timestamp","status","error","path"}} body and the refusal NAME - INGEST_FIELD_MALFORMED,
+ * or the privacy code - never reached the client. They now throw the same
+ * {@link IngestRefusedException} the action path uses, and {@link #onRefused} answers with the same
+ * {@link IngestController.IngestRefusal} {@code {code, message}} body, so both endpoints refuse in
+ * one shape. The 404 and the backdated-amendment 400 keep their {@code ResponseStatusException}:
+ * they are not input refusals and have no code of their own.
+ */
 @RestController
 public class MandateController {
 
@@ -77,7 +93,7 @@ public class MandateController {
 
     private static void refuseIfMalformed(String fieldName, String valueOrNull) {
         if (!com.agentnotary.core.acta.ActaCanonical.isWellFormedUtf16(valueOrNull)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+            throw new IngestRefusedException(com.agentnotary.app.acta.ActaStore.INGEST_FIELD_MALFORMED,
                     "INGEST_FIELD_MALFORMED: " + fieldName + " contains an unpaired UTF-16 surrogate and is not a "
                             + "well-formed string; the canonical form refuses it ("
                             + com.agentnotary.core.acta.ActaCanonical.MALFORMED_STRING_CODE + "). Nothing was registered.");
@@ -91,8 +107,18 @@ public class MandateController {
         String reason = com.agentnotary.app.ingest.IdentifierPrivacyGuard
                 .refusalReasonOrNull("principalId", request.principalId());
         if (reason != null) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, reason);
+            throw new IngestRefusedException(
+                    com.agentnotary.app.ingest.IdentifierPrivacyGuard.REFUSAL_CODE, reason);
         }
+    }
+
+    /** The refusal a client sees on THIS path, in the exact shape {@code /api/actions} uses: a
+     *  value-free {@code code} it can branch on, plus the reason in words. A controller-local
+     *  handler is required - {@code IngestController}'s handler only covers its own controller. */
+    @ExceptionHandler(IngestRefusedException.class)
+    public ResponseEntity<IngestController.IngestRefusal> onRefused(IngestRefusedException e) {
+        return ResponseEntity.status(e.httpStatus())
+                .body(new IngestController.IngestRefusal(e.code(), e.getMessage()));
     }
 
     @GetMapping("/api/mandates/{mandateId}")

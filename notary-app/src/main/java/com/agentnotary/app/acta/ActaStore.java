@@ -102,14 +102,25 @@ public final class ActaStore {
     private final Map<String, WitnessedAction> actaIdByClientActionRef = new ConcurrentHashMap<>();
     private final AtomicLong chainSeq = new AtomicLong(0);
 
-    /** What a {@code clientActionRef} key remembers: which acta witnessed it, and WHAT was witnessed. */
-    record WitnessedAction(String actaId, String actionFingerprint) {
+    /** What a {@code clientActionRef} key remembers: which acta witnessed it, WHAT action was
+     *  witnessed, and WHICH EVIDENCE was attached to it (open-list item R1, 2026-09-20). */
+    record WitnessedAction(String actaId, String actionFingerprint, String evidenceFingerprint) {
     }
 
     /** Refusal code: a {@code clientActionRef} re-used for an action whose content differs from the one
      *  it already witnessed. Answered with HTTP {@value #CLIENT_ACTION_REF_REUSED_HTTP_STATUS}. */
     public static final String CLIENT_ACTION_REF_REUSED = "CLIENT_ACTION_REF_REUSED";
     public static final int CLIENT_ACTION_REF_REUSED_HTTP_STATUS = 409;
+
+    /**
+     * Refusal code: a {@code clientActionRef} re-submitted with the SAME action fields but DIFFERENT
+     * EVIDENCE - a rail confirmation that has since arrived, or the human approval obtained after the
+     * first attempt failed (open-list item R1 of the 2026-09-19 verification, its rows 46 and 53).
+     * Until 2026-09-20 that request got {@code 201} and the ORIGINAL acta, and the new evidence was
+     * discarded with no code and no error. Answered with HTTP
+     * {@value #CLIENT_ACTION_REF_REUSED_HTTP_STATUS}, the same conflict status as a content clash.
+     */
+    public static final String CLIENT_ACTION_REF_EVIDENCE_DIFFERS = "CLIENT_ACTION_REF_EVIDENCE_DIFFERS";
 
     /** Refusal code: a string field that is not well-formed UTF-16 (finding N3, 2026-09-19). */
     public static final String INGEST_FIELD_MALFORMED = "INGEST_FIELD_MALFORMED";
@@ -189,6 +200,16 @@ public final class ActaStore {
     /**
      * The key a client-supplied idempotency reference is tracked under.
      *
+     * <p><b>FIXED 2026-09-20 (open-list item R2 of the 2026-09-19 verification, its row 48).</b> The
+     * principal is GONE from this key. It was derived from the mandate LOOKUP, so an action citing a
+     * mandate VERSION that does not exist made the lookup miss, the principal half fall back to the
+     * literal {@code UNKNOWN_PRINCIPAL}, and the key FORK: the conflict check then looked in an empty
+     * slot and witnessed a SECOND acta under a reference already in use. The principal never carried
+     * any scoping information anyway - a mandate id is globally unique in {@code MandateRegistry} (a
+     * single {@code mandate-N} sequence) and a mandate has exactly one principal, so {@code mandateId}
+     * already scopes the reference strictly more precisely. Nothing derived from a lookup that can
+     * MISS is left in this key.
+     *
      * <p><b>FIXED 2026-09-19 (fresh-context verification of 2026-09-17 21:45, finding N5 / attack V14).</b>
      * Until this change the key was {@code normalizeId(principal) | normalizeId(ref)}. Measured: one
      * principal submitting {@code invoice-1} under its FIRST mandate and then {@code invoice-1} under its
@@ -196,17 +217,13 @@ public final class ActaStore {
      * no ledger move, no error - and {@code INVOICE-1} collapsed onto {@code invoice-1} the same way. Two
      * causes, two fixes: the MANDATE ID is now part of the key (a client's refs are naturally scoped to
      * the mandate it is acting under; two mandates are two authorisations), and the ref is NOT normalised
-     * (an idempotency key is opaque bytes - case-folding it merged two distinct keys). The principal is
-     * still normalised, for the same reason as {@link #approvalNamespaceKey}. The mandate VERSION is
-     * deliberately not in the key: a retry citing a different version is caught by the content check
-     * in {@link #ingest} and refused, not silently deduplicated.
+     * (an idempotency key is opaque bytes - case-folding it merged two distinct keys). The mandate
+     * VERSION is deliberately not in the key: a retry citing a different version is caught by the
+     * content check in {@link #ingest} and refused, not silently deduplicated.
      */
-    static String clientActionRefKey(String principalIdOrNull, String mandateIdOrNull, String clientActionRef) {
-        String principal = principalIdOrNull == null ? "UNKNOWN_PRINCIPAL"
-                : InvariantVerifier.normalizeId(principalIdOrNull);
+    static String clientActionRefKey(String mandateIdOrNull, String clientActionRef) {
         // Length-prefixed (the v3 canonical framing), so a '|' inside a ref cannot alias another key.
-        return ActaCanonical.encodeField(principal) + ActaCanonical.encodeField(mandateIdOrNull)
-                + ActaCanonical.encodeField(clientActionRef);
+        return ActaCanonical.encodeField(mandateIdOrNull) + ActaCanonical.encodeField(clientActionRef);
     }
 
     /**
@@ -214,11 +231,11 @@ public final class ActaStore {
      * version, action type, counterparty, amount, currency, rail reference, agent intent hash and the
      * client's {@code occurredAt}. A retry repeats all of these byte for byte; a different action does
      * not. The EVIDENCE attachments - {@code railTimestamp}, {@code railConfirmation},
-     * {@code humanApproval} - are deliberately NOT part of it: ACTA-SPEC section 3 separates the action's
-     * identity from its evidence inputs, and a retry that only ADDS a late rail confirmation is the same
-     * action (its confirmation is discarded, a KNOWN LIMIT asserted by
-     * {@code LateRailPromotionCharacterizationTest} and disclosed in README Limits). Package-visible so a
-     * test can fire it both ways.
+     * {@code humanApproval} - are deliberately NOT part of it: they are what the action is EVIDENCED by,
+     * not what it IS. They are fingerprinted separately, by {@link #evidenceFingerprint}, and a
+     * difference there is its own refusal ({@link #CLIENT_ACTION_REF_EVIDENCE_DIFFERS}) rather than
+     * being silently dropped - see the note on that constant. Package-visible so a test can fire it
+     * both ways.
      */
     static String actionFingerprint(ActionEventRequest r) {
         return ActaCanonical.encodeField(r.mandateId())
@@ -232,7 +249,77 @@ public final class ActaStore {
                 + ActaCanonical.encodeField(r.occurredAt() == null ? null : r.occurredAt().toString());
     }
 
+    /**
+     * The EVIDENCE a request attaches to its action, as one unambiguous string (open-list item R1,
+     * 2026-09-20): the rail timestamp, every field of the rail confirmation and every field of the
+     * human approval.
+     *
+     * <p>ACTA-SPEC-v0 section 3 lists the evidence inputs - the agent's signed intent, the rail's
+     * signed confirmation, the human approval if required - as CONTENTS OF THE RECORD. Two
+     * submissions whose evidence differs therefore ask for two different records, so answering the
+     * second with the first record's bytes is a wrong answer, which is what this build did until
+     * 2026-09-20 (verifier rows 46 and 53: 201, the original acta, the new approval absorbed, no
+     * code, no error). The spec does not define {@code clientActionRef} at all, so the choice between
+     * REFUSING and witnessing an AMENDMENT record is not settled by it. This build REFUSES, because
+     * section 2 defines amendment for MANDATES only - there is no acta-amendment shape, no
+     * {@code supersedesActaId} field and no chain-audit rule for one - and inventing that shape here
+     * would be a product decision taken inside an implementation; because the chain is append-only
+     * and signed, so an amendment record is a permanent new type clients would immediately depend on,
+     * while a 409 is a door a later amendment feature can still open; and because a refusal loses
+     * nothing - the client keeps its evidence and is told which part differed. The one spec sentence
+     * that would settle it either way is quoted in the 2026-09-20 handoff.
+     *
+     * <p>Package-visible so a test can fire it both ways.
+     */
+    static String evidenceFingerprint(ActionEventRequest r) {
+        StringBuilder fingerprint = new StringBuilder();
+        fingerprint.append(ActaCanonical.encodeField(
+                r.railTimestamp() == null ? null : r.railTimestamp().toString()));
+        ActionEventRequest.RailConfirmationRequest rail = r.railConfirmation();
+        fingerprint.append(ActaCanonical.encodeField(rail == null ? null : rail.railTransactionId()))
+                .append(ActaCanonical.encodeField(rail == null ? null : Long.toString(rail.amountMinor())))
+                .append(ActaCanonical.encodeField(rail == null ? null : rail.currency()))
+                .append(ActaCanonical.encodeField(rail == null ? null : rail.counterpartyId()));
+        ActionEventRequest.HumanApprovalRequest approval = r.humanApproval();
+        fingerprint.append(ActaCanonical.encodeField(approval == null ? null : approval.approvalId()))
+                .append(ActaCanonical.encodeField(approval == null ? null : approval.approverId()))
+                .append(ActaCanonical.encodeField(
+                        approval == null || approval.approvedAt() == null ? null : approval.approvedAt().toString()))
+                .append(ActaCanonical.encodeField(
+                        approval == null || approval.validUntil() == null ? null : approval.validUntil().toString()))
+                .append(ActaCanonical.encodeField(approval == null ? null : approval.mandateId()))
+                .append(ActaCanonical.encodeField(
+                        approval == null ? null : Integer.toString(approval.mandateVersion())))
+                .append(ActaCanonical.encodeField(approval == null ? null : approval.counterpartyId()))
+                .append(ActaCanonical.encodeField(
+                        approval == null ? null : Long.toString(approval.amountMinor())))
+                .append(ActaCanonical.encodeField(approval == null ? null : approval.currency()));
+        return fingerprint.toString();
+    }
+
+    /** Which evidence slots a request carries, in words, so a refusal can NAME what differed instead
+     *  of printing an opaque fingerprint (which would also put client data in an error body). */
+    private static String evidenceDescription(ActionEventRequest r) {
+        List<String> present = new java.util.ArrayList<>();
+        if (r.railTimestamp() != null) {
+            present.add("railTimestamp");
+        }
+        if (r.railConfirmation() != null) {
+            present.add("railConfirmation");
+        }
+        if (r.humanApproval() != null) {
+            present.add("humanApproval");
+        }
+        return present.isEmpty() ? "none" : String.join(", ", present);
+    }
+
     public synchronized ActaRecord ingest(ActionEventRequest request) {
+        // FIXED 2026-09-20 (open-list item R4): this check has to run BEFORE the registry lookup.
+        // A null mandateId reached MandateRegistry.findVersion(null), which threw a
+        // NullPointerException and surfaced as HTTP 500 - the notary telling an integrator that IT is
+        // broken when the integrator sent a bad request. requirePresent covered currency,
+        // counterpartyId and actionType but not the mandate id, and the lookup happened first.
+        requirePresent("mandateId", request.mandateId());
         Mandate mandateOrNull = mandateRegistry.findVersion(request.mandateId(), request.mandateVersion()).orElse(null);
 
         // ---- Refusals, ALL of them BEFORE any ledger mutation or day-bucket increment. ----
@@ -278,8 +365,9 @@ public final class ActaStore {
         String principalIdOrNull = mandateOrNull != null ? mandateOrNull.principalId() : null;
         String clientActionRef = blankToNull(request.clientActionRef());
         String clientActionRefKey = clientActionRef == null ? null
-                : clientActionRefKey(principalIdOrNull, request.mandateId(), clientActionRef);
+                : clientActionRefKey(request.mandateId(), clientActionRef);
         String actionFingerprint = clientActionRef == null ? null : actionFingerprint(request);
+        String evidenceFingerprint = clientActionRef == null ? null : evidenceFingerprint(request);
         if (clientActionRefKey != null) {
             WitnessedAction existing = actaIdByClientActionRef.get(clientActionRefKey);
             if (existing != null) {
@@ -297,6 +385,26 @@ public final class ActaStore {
                                     + "agentIntentHash, occurredAt differ). A retry must repeat the original request; "
                                     + "a new action needs a new clientActionRef. Nothing was posted to the ledger and "
                                     + "no acta was emitted.",
+                            CLIENT_ACTION_REF_REUSED_HTTP_STATUS);
+                }
+                // FIXED 2026-09-20 (open-list item R1, verifier rows 46 and 53 - "the worst residual").
+                // Same action fields, DIFFERENT evidence: a rail confirmation that has since arrived,
+                // or the human approval the client obtained after the first attempt FAILED. That used
+                // to return 201 with the ORIGINAL acta and absorb the evidence with no code and no
+                // error, so the only escape was to know to mint a new reference. Refused by name, with
+                // the evidence slots of both submissions stated. See evidenceFingerprint for why this
+                // is a refusal and not an amendment record.
+                if (!existing.evidenceFingerprint().equals(evidenceFingerprint)) {
+                    throw new IngestRefusedException(CLIENT_ACTION_REF_EVIDENCE_DIFFERS,
+                            CLIENT_ACTION_REF_EVIDENCE_DIFFERS + ": clientActionRef " + clientActionRef
+                                    + " already witnessed this exact action as acta " + existing.actaId()
+                                    + ", but with DIFFERENT evidence attached. Evidence now supplied: "
+                                    + evidenceDescription(request) + ". An acta seals its evidence at "
+                                    + "signing time and this build has no amendment record, so accepting "
+                                    + "this would silently DISCARD what you just sent (railTimestamp, "
+                                    + "railConfirmation, humanApproval). Submit the action once with the "
+                                    + "evidence you have, or use a new clientActionRef for a new action. "
+                                    + "Nothing was posted to the ledger and no acta was emitted.",
                             CLIENT_ACTION_REF_REUSED_HTTP_STATUS);
                 }
                 // Return the ORIGINAL acta, byte for byte. No ledger post, no day-bucket increment, no new
@@ -411,7 +519,8 @@ public final class ActaStore {
             railTransactionFirstUsedBy.putIfAbsent(railKey, actaId);
         }
         if (clientActionRefKey != null) {
-            actaIdByClientActionRef.putIfAbsent(clientActionRefKey, new WitnessedAction(actaId, actionFingerprint));
+            actaIdByClientActionRef.putIfAbsent(clientActionRefKey,
+                    new WitnessedAction(actaId, actionFingerprint, evidenceFingerprint));
         }
 
         actas.add(acta);

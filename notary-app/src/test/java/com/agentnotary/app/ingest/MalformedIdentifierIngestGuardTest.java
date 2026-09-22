@@ -119,17 +119,28 @@ class MalformedIdentifierIngestGuardTest {
     }
 
     // ---- mandate registration: FIRES ----
+    //
+    // UPDATED 2026-09-20 (open-list item R3 of the 2026-09-19 verification) - READ THIS. The three
+    // tests below asserted a ResponseStatusException. They now assert an IngestRefusedException,
+    // because that is what the mandate path throws since R3. NOTHING about the behaviour they pin
+    // changed - still 400, still the same name, still nothing registered - and they are STRICTLY
+    // STRONGER now: a ResponseStatusException's reason is hidden by Spring by default, so the name
+    // these tests checked never reached the wire (the verifier measured the bare
+    // {"timestamp","status","error","path"} body on rows 41 and 42). The code they assert on is now
+    // a real field of the response body, pinned over a socket by MandateRefusalShapeHttpTest.
 
     @Test
     void aMandateWithALoneSurrogatePrincipal_isRefused400ByName() {
         MandateController controller = new MandateController(new MandateRegistry());
 
-        ResponseStatusException e = assertThrows(ResponseStatusException.class,
-                () -> controller.register(mandate("acme-" + LONE_HIGH, Set.of())));
+        com.agentnotary.app.ingest.IngestRefusedException e =
+                assertThrows(com.agentnotary.app.ingest.IngestRefusedException.class,
+                        () -> controller.register(mandate("acme-" + LONE_HIGH, Set.of())));
 
-        assertEquals(400, e.getStatusCode().value());
-        assertTrue(e.getReason().contains("INGEST_FIELD_MALFORMED"), e.getReason());
-        assertTrue(e.getReason().contains("principalId"), e.getReason());
+        assertEquals(400, e.httpStatus());
+        assertEquals("INGEST_FIELD_MALFORMED", e.code());
+        assertTrue(e.getMessage().contains("INGEST_FIELD_MALFORMED"), e.getMessage());
+        assertTrue(e.getMessage().contains("principalId"), e.getMessage());
     }
 
     @Test
@@ -137,11 +148,12 @@ class MalformedIdentifierIngestGuardTest {
         MandateRegistry registry = new MandateRegistry();
         MandateController controller = new MandateController(registry);
 
-        ResponseStatusException e = assertThrows(ResponseStatusException.class,
-                () -> controller.register(mandate("acme-corp", Set.of("scammer-" + LONE_HIGH))));
+        com.agentnotary.app.ingest.IngestRefusedException e =
+                assertThrows(com.agentnotary.app.ingest.IngestRefusedException.class,
+                        () -> controller.register(mandate("acme-corp", Set.of("scammer-" + LONE_HIGH))));
 
-        assertEquals(400, e.getStatusCode().value());
-        assertTrue(e.getReason().contains("counterpartyDenyList"), e.getReason());
+        assertEquals(400, e.httpStatus());
+        assertTrue(e.getMessage().contains("counterpartyDenyList"), e.getMessage());
         assertTrue(registry.allVersions("mandate-1").isEmpty(), "nothing registered");
     }
 
@@ -153,11 +165,12 @@ class MalformedIdentifierIngestGuardTest {
         MandateRequest badAmendment = new MandateRequest("acme-corp", "agent-" + LONE_HIGH, null, WIDE_UNTIL,
                 10_000_000L, 100_000_000L, Set.of("USD"), Set.of(), Set.of(), null, 1_000_000_000L);
 
-        ResponseStatusException e = assertThrows(ResponseStatusException.class,
-                () -> controller.amend(v1.mandateId(), badAmendment));
+        com.agentnotary.app.ingest.IngestRefusedException e =
+                assertThrows(com.agentnotary.app.ingest.IngestRefusedException.class,
+                        () -> controller.amend(v1.mandateId(), badAmendment));
 
-        assertEquals(400, e.getStatusCode().value());
-        assertTrue(e.getReason().contains("agentId"), e.getReason());
+        assertEquals(400, e.httpStatus());
+        assertTrue(e.getMessage().contains("agentId"), e.getMessage());
         assertEquals(1, registry.allVersions(v1.mandateId()).size(), "no version 2 was created");
     }
 
