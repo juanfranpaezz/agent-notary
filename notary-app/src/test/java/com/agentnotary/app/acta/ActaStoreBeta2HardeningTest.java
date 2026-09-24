@@ -52,7 +52,7 @@ class ActaStoreBeta2HardeningTest {
 
     private static MandateRequest mandate(String principalId, Long approvalThreshold) {
         return new MandateRequest(principalId, "agent-007", WIDE_FROM, WIDE_UNTIL, 10_000_000L, 100_000_000L,
-                Set.of("USD"), Set.of(), Set.of(), approvalThreshold, 1_000_000_000L);
+                Set.of("USD"), Set.of(), Set.of(), approvalThreshold, Set.of("cfo@acme", "cfo-jane", "jane.doe@example.com"), 1_000_000_000L);
     }
 
     private static ActionEventRequest action(Mandate m, String counterparty, long amountMinor) {
@@ -64,8 +64,8 @@ class ActaStoreBeta2HardeningTest {
         return new ActionEventRequest(m.mandateId(), m.version(), "pay", "vendor-a", amountMinor, "USD",
                 "rail-ref", "intent-hash", null, null, null,
                 new ActionEventRequest.HumanApprovalRequest(approvalId, "cfo-jane",
-                        Instant.now().minusSeconds(60), null, m.mandateId(), m.version(), "vendor-a",
-                        amountMinor, "USD"));
+                        Instant.now().minusSeconds(60), Instant.now().plusSeconds(86_400), m.mandateId(), m.version(), "vendor-a",
+                        amountMinor, "USD", "fixture-approval-signature-not-a-credential"));
     }
 
     private static boolean failedWith(ActaRecord acta, String code) {
@@ -205,11 +205,20 @@ class ActaStoreBeta2HardeningTest {
         Mandate m = registry.register(mandate("acme-corp", null));
 
         ActaRecord a = store.ingest(action(m, "vendor-a", 50_000L));
-        ActaRecord b = store.ingest(action(m, "vendor-a", 50_000L));
 
-        assertNotEquals(a.actaId(), b.actaId(),
-                "with no idempotency key the notary cannot know these are the same action; this remains a "
-                        + "KNOWN LIMIT and is disclosed in README Limits");
+        // CHANGED 2026-09-22 (finding A24). This test previously ASSERTED the defect: with no
+        // clientActionRef the identical action was witnessed twice, two actas were emitted and the
+        // principal was debited twice (measured 999000000 -> 998000000), and that was recorded here as
+        // a KNOWN LIMIT. It is no longer a limit. With no key the notary now falls back to a fingerprint
+        // of the submission itself and REFUSES the repeat, because a retry after a timeout and a genuine
+        // second payment are the same bytes and silently accepting either answer is wrong. The escape
+        // hatch, stated in the refusal, is to send a distinct clientActionRef for a genuine second
+        // payment. The assertion is inverted deliberately and the old expectation is quoted above.
+        IngestRefusedException refused = assertThrows(IngestRefusedException.class,
+                () -> store.ingest(action(m, "vendor-a", 50_000L)));
+        assertEquals(ActaStore.DUPLICATE_ACTION_NO_CLIENT_ACTION_REF, refused.code());
+        assertEquals(ActaStore.CLIENT_ACTION_REF_REUSED_HTTP_STATUS, refused.httpStatus(),
+                "the no-key duplicate mirrors the keyed conflict status rather than inventing one");
         assertNull(a.clientActionRefOrNull());
     }
 
@@ -275,8 +284,8 @@ class ActaStoreBeta2HardeningTest {
         ActionEventRequest bad = new ActionEventRequest(m.mandateId(), m.version(), "pay", "vendor-a",
                 50_000L, "USD", "rail-ref", "intent-hash", null, null, null,
                 new ActionEventRequest.HumanApprovalRequest("apr-1", "jane.doe@example.com",
-                        Instant.now().minusSeconds(60), null, m.mandateId(), m.version(), "vendor-a",
-                        50_000L, "USD"));
+                        Instant.now().minusSeconds(60), Instant.now().plusSeconds(86_400), m.mandateId(), m.version(), "vendor-a",
+                        50_000L, "USD", "fixture-approval-signature-not-a-credential"));
 
         IngestRefusedException e = assertThrows(IngestRefusedException.class, () -> store.ingest(bad));
         assertEquals(IdentifierPrivacyGuard.REFUSAL_CODE, e.code());

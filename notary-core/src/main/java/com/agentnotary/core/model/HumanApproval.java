@@ -32,5 +32,16 @@ public record HumanApproval(
         int mandateVersion,
         String counterpartyId,
         long amountMinor,
-        String currency) {
+        String currency,
+        String approvalSignatureBase64) {
+
+    /** Legacy arity (no signature), kept so callers written before 2026-09-22 keep compiling. The
+     *  signature is {@code null}, which FAILS {@code APPROVAL_SIGNATURE_MISSING} whenever the mandate
+     *  actually requires an approval. */
+    public HumanApproval(String approvalId, String approverId, Instant approvedAt, Instant validUntil,
+                         String mandateId, int mandateVersion, String counterpartyId, long amountMinor,
+                         String currency) {
+        this(approvalId, approverId, approvedAt, validUntil, mandateId, mandateVersion, counterpartyId,
+                amountMinor, currency, null);
+    }
 }

@@ -103,16 +103,27 @@ public final class ActaCanonical {
      *        and its signed facts omitted evidenceGrade, chainSeq and signatureAlgorithm.</li>
      *    <li>v2 = {@code agent-notary-acta/v2} (2026-09-17 16:15); signed those three, but its canonical
      *        encoding was the ambiguous pipe join - two different actas could share one signature.</li>
-     *    <li>v3 = this one; uniquely decodable encoding plus the privacy fields.</li>
+     *    <li>v3 = {@code agent-notary-acta/v3} (2026-09-17 20:25); uniquely decodable encoding plus the
+     *        privacy fields, but its signed facts carried NO principalId on the mandate snapshot, so the
+     *        mandate was never bound to the account the ledger effect debited, and no approver
+     *        allow-list and no approval signature, so any string could approve anything.</li>
+     *    <li>v4 = this one; the mandate snapshot principalId and approverAllowList and the approval
+     *        signature are inside the signed facts.</li>
      *  </ul> */
-    public static final String ACTA_FORMAT_VERSION = "agent-notary-acta/v3";
+    public static final String ACTA_FORMAT_VERSION = "agent-notary-acta/v4";
 
     /** The format this build REFUSES BY NAME, so the refusal message can be specific rather than
      *  generic. */
     public static final String SUPERSEDED_FORMAT_VERSION_V2 = "agent-notary-acta/v2";
 
+    /** The second format this build REFUSES BY NAME (2026-09-22). v3 is not ambiguous the way v2 was;
+     *  it is refused because its signed facts are SILENT on three things a v4 verdict depends on, and a
+     *  silent field re-hashed under v4 rules would read as an empty allow-list and an absent principal
+     *  without anyone being told the acta never carried them. */
+    public static final String SUPERSEDED_FORMAT_VERSION_V3 = "agent-notary-acta/v3";
+
     /** Domain-separation prefix for the signed message, bumped in lockstep with the format version. */
-    public static final String SIGNATURE_DOMAIN = "agent-notary:acta:v3:";
+    public static final String SIGNATURE_DOMAIN = "agent-notary:acta:v4:";
 
     /** The acta salt is 256 bits, rendered as 64 lowercase hex characters. */
     public static final int ACTA_SALT_BYTES = 32;
@@ -222,6 +233,9 @@ public final class ActaCanonical {
 
         field(sb, mandate.mandateId());
         field(sb, mandate.version());
+        // B09, 2026-09-22: WHOSE money this mandate governs. Inside the signed facts so the binding the
+        // verifier checks against ledgerEffect.debitAccountRef cannot be edited on a stored file.
+        field(sb, mandate.principalId());
         field(sb, mandate.perTransactionMaxMinor());
         field(sb, mandate.perDayMaxMinor());
         set(sb, mandate.allowedCurrencies());
@@ -229,6 +243,9 @@ public final class ActaCanonical {
         set(sb, mandate.counterpartyDenyList());
         field(sb, mandate.approvalRequiredThresholdMinor() == null ? null
                 : String.valueOf(mandate.approvalRequiredThresholdMinor()));
+        // A18, 2026-09-22: WHO may give that approval. An allow-list outside the signed facts could be
+        // widened on a stored acta after the fact, which is the same defect one level down.
+        set(sb, mandate.approverAllowList());
         field(sb, mandate.validFrom());
         field(sb, mandate.validUntil());
 
@@ -256,6 +273,8 @@ public final class ActaCanonical {
         field(sb, approvalOrNull == null ? null : approvalOrNull.counterpartyId());
         field(sb, approvalOrNull == null ? null : String.valueOf(approvalOrNull.amountMinor()));
         field(sb, approvalOrNull == null ? null : approvalOrNull.currency());
+        // A18, 2026-09-22: the approver signature over their own approval.
+        field(sb, approvalOrNull == null ? null : approvalOrNull.approvalSignatureBase64());
 
         field(sb, cumulativeDayTotalMinorIncludingThis);
 
@@ -354,6 +373,15 @@ public final class ActaCanonical {
                     + SUPERSEDED_FORMAT_VERSION_V2 + " signature proves less than it appears to, so it is "
                     + "refused rather than re-checked. Re-notarize the action with this build (expected "
                     + "format " + ACTA_FORMAT_VERSION + ").";
+        }
+        if (SUPERSEDED_FORMAT_VERSION_V3.equals(declared)) {
+            return "ACTA_FORMAT_UNSUPPORTED: this acta declares format " + SUPERSEDED_FORMAT_VERSION_V3
+                    + ", whose signed facts did NOT cover the mandate principalId, the mandate "
+                    + "approverAllowList or the approval signature. A " + SUPERSEDED_FORMAT_VERSION_V3
+                    + " acta therefore cannot answer whose money moved, or who was allowed to approve "
+                    + "this, at all: measured 2026-09-22, a v3 acta debited principal someone-else "
+                    + "under a mandate registered to another principal and verified OVERALL=PASS. "
+                    + "Re-notarize the action with this build (expected format " + ACTA_FORMAT_VERSION + ").";
         }
         if (!ACTA_FORMAT_VERSION.equals(declared)) {
             return "ACTA_FORMAT_UNSUPPORTED: acta declares format " + declared + " but this build signs and "

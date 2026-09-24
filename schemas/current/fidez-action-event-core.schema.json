@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fidez.dev/schemas/current/fidez-action-event-core.schema.json",
+  "title": "Fidez action event (signed core)",
+  "description": "The action as it appears INSIDE the signed facts of an acta. DERIVED FROM demo/output/acta3.json lines 23-31. It is a strict subset of what a client POSTs: mandateId, mandateVersion, clientActionRef, railConfirmation and humanApproval are carried elsewhere in the acta, not in this object.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "actionType",
+    "counterpartyId",
+    "amountMinor",
+    "currency",
+    "railReference",
+    "agentIntentHash",
+    "occurredAt"
+  ],
+  "properties": {
+    "actionType": {
+      "type": "string",
+      "minLength": 1
+    },
+    "counterpartyId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "amountMinor": {
+      "type": "integer"
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "railReference": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "agentIntentHash": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

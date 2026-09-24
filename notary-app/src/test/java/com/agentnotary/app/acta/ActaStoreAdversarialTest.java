@@ -3,9 +3,11 @@ package com.agentnotary.app.acta;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.agentnotary.app.ingest.ActionEventRequest;
+import com.agentnotary.app.ingest.IngestRefusedException;
 import com.agentnotary.app.keys.NotaryKeyManager;
 import com.agentnotary.core.acta.ActaRecord;
 import com.agentnotary.core.chain.ChainAuditor;
@@ -56,7 +58,7 @@ class ActaStoreAdversarialTest {
 
     private static MandateRequest approvalMandate(String principalId, long approvalThreshold) {
         return new MandateRequest(principalId, "agent-007", WIDE_FROM, WIDE_UNTIL, 10_000_000L, 100_000_000L,
-                Set.of("USD"), Set.of(), Set.of(), approvalThreshold, 1_000_000_000L);
+                Set.of("USD"), Set.of(), Set.of(), approvalThreshold, Set.of("cfo@acme", "cfo-jane", "jane.doe@example.com"), 1_000_000_000L);
     }
 
     private static ActionEventRequest action(Mandate mandate, String actionType, String counterparty,
@@ -221,13 +223,19 @@ class ActaStoreAdversarialTest {
         Mandate m = registry.register(approvalMandate("acme-corp", 500_000L));
 
         ActionEventRequest.HumanApprovalRequest oneApproval = new ActionEventRequest.HumanApprovalRequest(
-                "approval-single-use-1", "cfo@acme", Instant.now().minusSeconds(120), null,
-                m.mandateId(), m.version(), "vendor-a", 1_000_000L, "USD");
+                "approval-single-use-1", "cfo@acme", Instant.now().minusSeconds(120), Instant.now().plusSeconds(86_400),
+                m.mandateId(), m.version(), "vendor-a", 1_000_000L, "USD", "fixture-approval-signature-not-a-credential");
 
         ActaRecord firstUse = null;
         for (int i = 0; i < 5; i++) {
+            // CHANGED 2026-09-22 (finding A24): the five submissions now carry DISTINCT
+            // clientActionRefs. They used to be byte-identical, which the new no-key duplicate gate
+            // refuses at ingest before the approval rule is ever reached - and refusing a duplicate is
+            // not what THIS test is about. Five genuinely separate payments reusing ONE approval id is
+            // the AV-2 attack, and that is what this now submits; the assertions are untouched.
             ActaRecord acta = store.ingest(new ActionEventRequest(m.mandateId(), m.version(), "pay", "vendor-a",
-                    1_000_000L, "USD", "rail-ref", "intent-hash", null, null, null, oneApproval));
+                    1_000_000L, "USD", "rail-ref", "intent-hash", null, null, null, oneApproval,
+                    "caref-av2-" + i));
             if (i == 0) {
                 firstUse = acta;
                 assertTrue(acta.allPass(), "the FIRST use of a valid approval must pass: " + acta.verdicts());
@@ -248,8 +256,8 @@ class ActaStoreAdversarialTest {
 
         for (String approvalId : new String[] {"approval-a", "approval-b"}) {
             ActionEventRequest.HumanApprovalRequest approval = new ActionEventRequest.HumanApprovalRequest(
-                    approvalId, "cfo@acme", Instant.now().minusSeconds(120), null,
-                    m.mandateId(), m.version(), "vendor-a", 1_000_000L, "USD");
+                    approvalId, "cfo@acme", Instant.now().minusSeconds(120), Instant.now().plusSeconds(86_400),
+                    m.mandateId(), m.version(), "vendor-a", 1_000_000L, "USD", "fixture-approval-signature-not-a-credential");
             ActaRecord acta = store.ingest(new ActionEventRequest(m.mandateId(), m.version(), "pay", "vendor-a",
                     1_000_000L, "USD", "rail-ref", "intent-hash", null, null, null, approval));
             assertTrue(acta.allPass(), approvalId + ": " + acta.verdicts());
@@ -275,13 +283,23 @@ class ActaStoreAdversarialTest {
         Mandate m = registry.register(mandate("acme-corp", 100_000L, 10_000_000L, Set.of("USD"), 10_000_000L));
 
         ActaRecord first = store.ingest(actionWithRail(m, "vendor-a", 50_000L, "rail-tx-77"));
-        ActaRecord replay = store.ingest(actionWithRail(m, "vendor-a", 50_000L, "rail-tx-77"));
 
         assertTrue(first.allPass(), first.verdicts().toString());
         assertEquals("ATTESTED", first.evidenceGrade());
-        assertFalse(replay.allPass(), "one economic action must produce one record");
-        assertTrue(failedWith(replay, "RAIL_MATCH", "RAIL_TRANSACTION_REPLAYED"), replay.verdicts().toString());
-        assertEquals("DECLARED", replay.evidenceGrade(), "a replayed rail transaction must not be ATTESTED");
+
+        // CHANGED 2026-09-22 (finding A24). Until this date the byte-identical resubmission was
+        // ACCEPTED, emitted a second acta and posted a SECOND DEBIT, and was only marked after the fact
+        // by a failing RAIL_MATCH=RAIL_TRANSACTION_REPLAYED verdict inside that second acta - a record
+        // that a boolean consumer reading allPass would have handled, but a ledger would not: the money
+        // had already moved twice. It is now refused at ingest, before the ledger is touched, so the
+        // stronger property this test was reaching for ("one economic action must produce one record")
+        // now holds at the ledger and not only in a verdict. The assertion moved from "the second acta
+        // fails" to "there is no second acta".
+        IngestRefusedException refused = assertThrows(IngestRefusedException.class,
+                () -> store.ingest(actionWithRail(m, "vendor-a", 50_000L, "rail-tx-77")),
+                "one economic action must produce one record");
+        assertEquals(ActaStore.DUPLICATE_ACTION_NO_CLIENT_ACTION_REF, refused.code());
+        assertEquals(1, store.all().size(), "nothing may be appended to the chain by a refused ingest");
     }
 
     /** Case RM-3. Measured at bc953dd: two UNRELATED actas citing the same {@code railTransactionId} both

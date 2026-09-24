@@ -96,7 +96,7 @@ public final class ActaBuilder {
                         event.amountMinor()),
                 InvariantVerifier.noOverdraft(ledgerEffect.debitPostBalanceMinor(), ledgerEffect.creditPostBalanceMinor()),
                 InvariantVerifier.mandateRespected(mandateOrNull, event, cumulativeDayTotalMinorIncludingThis,
-                        notarySecond, maxTimestampSkewSeconds),
+                        notarySecond, maxTimestampSkewSeconds, ledgerEffect),
                 InvariantVerifier.approvalPresentWhenRequired(mandateOrNull, event, approvalOrNull, approvalFirstUse,
                         notarySecond),
                 railMatch,
@@ -135,7 +135,7 @@ public final class ActaBuilder {
     }
 
     private static MandateSnapshot absentMandateSnapshot(ActionEventCore event) {
-        return new MandateSnapshot("UNKNOWN", 0, 0L, 0L, java.util.Set.of(), java.util.Set.of(), java.util.Set.of(),
-                null, event.occurredAt(), event.occurredAt());
+        return new MandateSnapshot("UNKNOWN", 0, "UNKNOWN", 0L, 0L, java.util.Set.of(), java.util.Set.of(),
+                java.util.Set.of(), null, java.util.Set.of(), event.occurredAt(), event.occurredAt());
     }
 }

@@ -23,5 +23,20 @@ public record MandateRequest(
         Set<String> counterpartyAllowList,
         Set<String> counterpartyDenyList,
         Long approvalRequiredThresholdMinor,
+        Set<String> approverAllowList,
         long openingBalanceMinor) {
+
+    /** Legacy arity (2026-09-22), kept so every caller and fixture written before the approver
+     *  allow-list existed keeps compiling. It registers an EMPTY allow-list, which authorises NOBODY:
+     *  if such a mandate also sets an {@code approvalRequiredThresholdMinor}, no approval can satisfy
+     *  it and the action fails {@code APPROVAL_APPROVER_NOT_AUTHORIZED}. That is the fail-closed
+     *  direction on purpose - see {@code MandateSnapshot}. */
+    public MandateRequest(String principalId, String agentId, Instant validFrom, Instant validUntil,
+                          long perTransactionMaxMinor, long perDayMaxMinor, Set<String> allowedCurrencies,
+                          Set<String> counterpartyAllowList, Set<String> counterpartyDenyList,
+                          Long approvalRequiredThresholdMinor, long openingBalanceMinor) {
+        this(principalId, agentId, validFrom, validUntil, perTransactionMaxMinor, perDayMaxMinor,
+                allowedCurrencies, counterpartyAllowList, counterpartyDenyList,
+                approvalRequiredThresholdMinor, Set.of(), openingBalanceMinor);
+    }
 }

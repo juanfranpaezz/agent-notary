@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fidez.dev/schemas/frozen/acta-v3/fidez-mandate-request.schema.json",
+  "title": "Fidez mandate registration request",
+  "description": "The body of POST /api/mandates. DERIVED FROM the request demo/run-demo.sh actually sends (its MANDATE_REQUEST jq literal) cross-checked against the emitted mandate.json that came back from it.",
+  "$comment": "FROZEN 2026-09-22, never edited again. This is the schema set as it stood for acta format agent-notary-acta/v3. It exists so the stored HISTORICAL corpus (demo/output, the 2026-09-22 fixtures) still has something true to be validated against after the emitter moved to v4. Live output is validated against schemas/current, never against this. additionalProperties=false is the point of this one for a client: Jackson silently DROPS an unknown field, so a typo in a limit name would register a mandate with a zero limit and no error anywhere. Here it is a named failure before the request leaves the client.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "principalId",
+    "agentId",
+    "validFrom",
+    "validUntil",
+    "perTransactionMaxMinor",
+    "perDayMaxMinor",
+    "allowedCurrencies",
+    "openingBalanceMinor"
+  ],
+  "properties": {
+    "principalId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "agentId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "validFrom": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "validUntil": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "perTransactionMaxMinor": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "perDayMaxMinor": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "allowedCurrencies": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Z]{3}$"
+      },
+      "uniqueItems": true
+    },
+    "counterpartyAllowList": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "counterpartyDenyList": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "approvalRequiredThresholdMinor": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "openingBalanceMinor": {
+      "type": "integer"
+    }
+  }
+}

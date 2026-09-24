@@ -22,6 +22,16 @@
             <artifactId>notary-core</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <!-- TEST SCOPE ONLY. The server does not depend on the SDK; the schema set does have to be
+             on the test classpath, because EmittedActaSchemaLiveConformanceTest validates what this
+             application EMITS over real HTTP against it. Before 2026-09-22 the only schema check read
+             STORED fixtures, so the v3 -> v4 format bump went straight past it. -->
+        <dependency>
+            <groupId>com.agentnotary</groupId>
+            <artifactId>fidez-sdk</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-web</artifactId>

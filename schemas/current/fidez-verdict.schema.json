@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fidez.dev/schemas/current/fidez-verdict.schema.json",
+  "title": "Fidez verdict",
+  "description": "One deterministic invariant verdict inside an acta. DERIVED FROM the emitted artifacts demo/output/acta1.json, acta2.json and acta3.json (emitted 2026-09-19T17:56:15Z), not from any design document.",
+  "$comment": "code is a PATTERN, not an enum, on purpose: the rule NAMES are frozen but the codes under them are additive by design, so adding a code must not turn this check red. The pattern is Verdict.CODE_PATTERN from the Java source, character for character.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "rule",
+    "pass",
+    "code",
+    "detail"
+  ],
+  "properties": {
+    "rule": {
+      "type": "string",
+      "enum": [
+        "MONEY_CONSERVATION",
+        "NO_OVERDRAFT",
+        "MANDATE_RESPECTED",
+        "APPROVAL_VALID",
+        "RAIL_MATCH",
+        "CHAIN_CONTINUITY",
+        "CHAIN_CONTINUITY_UNVERIFIED"
+      ],
+      "$comment": "The six canonical rules of InvariantVerifier.CANONICAL_RULES plus CHAIN_CONTINUITY_UNVERIFIED, the marker a freshly sealed acta carries INSTEAD of CHAIN_CONTINUITY because it cannot check its own chain link at sealing time. acta3.json line 84 emits exactly that value."
+    },
+    "pass": {
+      "type": "boolean"
+    },
+    "code": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9_]*$"
+    },
+    "detail": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

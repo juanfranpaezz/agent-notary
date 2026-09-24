@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fidez.dev/schemas/current/fidez-mandate-request.schema.json",
+  "title": "Fidez mandate registration request",
+  "description": "The body of POST /api/mandates. DERIVED FROM the request demo/run-demo.sh actually sends (its MANDATE_REQUEST jq literal) cross-checked against the emitted mandate.json that came back from it.",
+  "$comment": "additionalProperties=false is the point of this one for a client: Jackson silently DROPS an unknown field, so a typo in a limit name would register a mandate with a zero limit and no error anywhere. Here it is a named failure before the request leaves the client.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "principalId",
+    "agentId",
+    "validFrom",
+    "validUntil",
+    "perTransactionMaxMinor",
+    "perDayMaxMinor",
+    "allowedCurrencies",
+    "openingBalanceMinor"
+  ],
+  "properties": {
+    "principalId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "agentId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "validFrom": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "validUntil": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "perTransactionMaxMinor": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "perDayMaxMinor": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "allowedCurrencies": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Z]{3}$"
+      },
+      "uniqueItems": true
+    },
+    "counterpartyAllowList": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "counterpartyDenyList": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "approvalRequiredThresholdMinor": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "openingBalanceMinor": {
+      "type": "integer"
+    },
+    "approverAllowList": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true,
+      "$comment": "RE-DERIVED 2026-09-22 from a registration body the notary ACCEPTED. Nullable on the REQUEST because a mandate that requires no approval need not name approvers; on the acta the snapshot always carries the list. NOT required: demo/run-demo.sh registers a mandate without this key and the notary accepts it, so a required-clause here would refuse a body the system really takes."
+    }
+  }
+}

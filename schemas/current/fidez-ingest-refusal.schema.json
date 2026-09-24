@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fidez.dev/schemas/current/fidez-ingest-refusal.schema.json",
+  "title": "Fidez ingest refusal",
+  "description": "What BOTH /api/actions and /api/mandates return when the input is not a well-formed request at all: a value-free code the client can branch on, plus the reason in words. PROVENANCE: no artifact in demo/output is a refusal, so the shape came from the Java record com.agentnotary.app.ingest.IngestController.IngestRefusal and was then CONFIRMED against a real 409 refusal emitted 2026-09-22 by the fidez-sdk replay client.",
+  "$comment": "A refusal is NOT a failing acta. A violated rule is WITNESSED: 201 plus a signed acta whose verdicts say FAIL. This shape means nothing was posted to the ledger and no acta exists. A client that confuses the two has no receipt for a payment it believes happened.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "code",
+    "message"
+  ],
+  "properties": {
+    "code": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9_]*$"
+    },
+    "message": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

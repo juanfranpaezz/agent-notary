@@ -26,12 +26,26 @@ public record Mandate(
         Set<String> counterpartyAllowList,
         Set<String> counterpartyDenyList,
         Long approvalRequiredThresholdMinor,
+        Set<String> approverAllowList,
         long openingBalanceMinor,
         Instant createdAt) {
 
+    /** Legacy arity (no {@code approverAllowList}), kept so callers and fixtures written before
+     *  2026-09-22 keep compiling. It registers an EMPTY approver allow-list, which authorises NOBODY:
+     *  a mandate built this way cannot satisfy its own {@code approvalRequiredThresholdMinor}. */
+    public Mandate(String mandateId, int version, Integer previousVersion, String principalId, String agentId,
+                   Instant validFrom, Instant validUntil, long perTransactionMaxMinor, long perDayMaxMinor,
+                   Set<String> allowedCurrencies, Set<String> counterpartyAllowList,
+                   Set<String> counterpartyDenyList, Long approvalRequiredThresholdMinor,
+                   long openingBalanceMinor, Instant createdAt) {
+        this(mandateId, version, previousVersion, principalId, agentId, validFrom, validUntil,
+                perTransactionMaxMinor, perDayMaxMinor, allowedCurrencies, counterpartyAllowList,
+                counterpartyDenyList, approvalRequiredThresholdMinor, Set.of(), openingBalanceMinor, createdAt);
+    }
+
     public MandateSnapshot snapshot() {
-        return new MandateSnapshot(mandateId, version, perTransactionMaxMinor, perDayMaxMinor,
+        return new MandateSnapshot(mandateId, version, principalId, perTransactionMaxMinor, perDayMaxMinor,
                 allowedCurrencies, counterpartyAllowList, counterpartyDenyList,
-                approvalRequiredThresholdMinor, validFrom, validUntil);
+                approvalRequiredThresholdMinor, approverAllowList, validFrom, validUntil);
     }
 }

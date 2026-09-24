@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fidez.dev/schemas/current/fidez-mandate-snapshot.schema.json",
+  "title": "Fidez mandate snapshot",
+  "description": "The frozen copy of the mandate terms that governed one action, carried inside the signed facts of the acta. DERIVED FROM demo/output/acta3.json lines 5-22.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "mandateId",
+    "version",
+    "perTransactionMaxMinor",
+    "perDayMaxMinor",
+    "allowedCurrencies",
+    "counterpartyAllowList",
+    "counterpartyDenyList",
+    "approvalRequiredThresholdMinor",
+    "validFrom",
+    "validUntil",
+    "principalId",
+    "approverAllowList"
+  ],
+  "properties": {
+    "mandateId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "perTransactionMaxMinor": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "perDayMaxMinor": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "allowedCurrencies": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Z]{3}$"
+      },
+      "uniqueItems": true
+    },
+    "counterpartyAllowList": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "counterpartyDenyList": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "approvalRequiredThresholdMinor": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "validFrom": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "validUntil": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "principalId": {
+      "type": "string",
+      "minLength": 1,
+      "$comment": "RE-DERIVED 2026-09-22 from the live v4 emission. ADDED TO THE SIGNED FACTS in v4: the mandate is an authorisation granted BY a principal, and without this field an acta could not say whose account the mandate may move (PRINCIPAL_NOT_BOUND_TO_MANDATE). minLength follows the sibling id fields and the refusal the registration path already performs on a blank id."
+    },
+    "approverAllowList": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true,
+      "$comment": "RE-DERIVED 2026-09-22 from the live v4 emission. ADDED TO THE SIGNED FACTS in v4. NOTE the convention is the OPPOSITE of counterpartyAllowList: an EMPTY approver list authorises NOBODY (fail-closed), because \"a human must approve and I will not say which human\" is the absence of an approval rule."
+    }
+  }
+}

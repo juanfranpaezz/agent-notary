@@ -1,0 +1,156 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fidez.dev/schemas/current/fidez-action-event-request.schema.json",
+  "title": "Fidez action event submission request",
+  "description": "The body of POST /api/actions. DERIVED FROM the request demo/run-demo.sh actually sends (its submit_action jq literal), widened by the optional members of the Java record com.agentnotary.app.ingest.ActionEventRequest that the demo does not exercise.",
+  "$comment": "clientActionRef is optional but it is the single most expensive field to get wrong: without it a retried POST after a timeout produces a SECOND acta and a SECOND debit. additionalProperties=false catches a misspelling of it, which Jackson would otherwise drop in silence and turn straight back into the double debit.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "mandateId",
+    "mandateVersion",
+    "actionType",
+    "counterpartyId",
+    "amountMinor",
+    "currency"
+  ],
+  "properties": {
+    "mandateId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "mandateVersion": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "actionType": {
+      "type": "string",
+      "minLength": 1
+    },
+    "counterpartyId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "amountMinor": {
+      "type": "integer"
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "railReference": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "agentIntentHash": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "occurredAt": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "railTimestamp": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "railConfirmation": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "https://fidez.dev/schemas/current/fidez-rail-confirmation.schema.json"
+        }
+      ]
+    },
+    "humanApproval": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "approvalId",
+            "approverId",
+            "approvedAt",
+            "validUntil",
+            "mandateId",
+            "mandateVersion",
+            "counterpartyId",
+            "amountMinor",
+            "currency"
+          ],
+          "properties": {
+            "approvalId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "approverId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "approvedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "validUntil": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "mandateId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "mandateVersion": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "counterpartyId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "amountMinor": {
+              "type": "integer"
+            },
+            "currency": {
+              "type": "string",
+              "pattern": "^[A-Z]{3}$"
+            },
+            "approvalSignature": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1,
+              "$comment": "RE-DERIVED 2026-09-22 from a request body the notary ACCEPTED. The acta calls this field approvalSignatureBase64; the REQUEST calls it approvalSignature. They diverged when v4 added the signature, and one $ref could no longer serve both documents. Nullable here because the legacy request arity omits it - the notary then FAILS the action with APPROVAL_SIGNATURE_MISSING rather than refusing the body."
+            }
+          },
+          "$comment": "The REQUEST-side approval, re-derived 2026-09-22 from the body the notary accepted. It is NOT the acta-side fidez-human-approval document: see approvalSignature versus approvalSignatureBase64."
+        }
+      ]
+    },
+    "clientActionRef": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1
+    }
+  }
+}

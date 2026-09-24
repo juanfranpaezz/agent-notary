@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fidez.dev/schemas/frozen/acta-v3/fidez-human-approval.schema.json",
+  "title": "Fidez human approval",
+  "description": "A single-use human approval bound to ONE action. PROVENANCE: all three actas in demo/output emit approvalOrNull = null, so the field names came from com.agentnotary.core.model.HumanApproval and were then CONFIRMED against a real acta emitted 2026-09-22 by the fidez-sdk replay client.",
+  "$comment": "FROZEN 2026-09-22, never edited again. This is the schema set as it stood for acta format agent-notary-acta/v3. It exists so the stored HISTORICAL corpus (demo/output, the 2026-09-22 fixtures) still has something true to be validated against after the emitter moved to v4. Live output is validated against schemas/current, never against this. approvalId is single-use: the notary refuses a second action presenting an id it has already witnessed (APPROVAL_REPLAYED). The mandateId/mandateVersion/counterpartyId/amountMinor/currency copies are what let APPROVAL_MISMATCH fire, so they are required, not decorative.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "approvalId",
+    "approverId",
+    "approvedAt",
+    "validUntil",
+    "mandateId",
+    "mandateVersion",
+    "counterpartyId",
+    "amountMinor",
+    "currency"
+  ],
+  "properties": {
+    "approvalId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "approverId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "approvedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "validUntil": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "mandateId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "mandateVersion": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "counterpartyId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "amountMinor": {
+      "type": "integer"
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    }
+  }
+}

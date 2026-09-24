@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fidez.dev/schemas/current/fidez-ledger-account-ref.schema.json",
+  "title": "Fidez ledger account reference",
+  "description": "A structured double-entry account key. DERIVED FROM demo/output/acta3.json lines 36-45. The v3 bump split what used to be one composed scope:idRef:currency string into three named fields, so a principal id is no longer a substring of an account string.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "scope",
+    "idRef",
+    "currency"
+  ],
+  "properties": {
+    "scope": {
+      "type": "string",
+      "enum": [
+        "principal",
+        "counterparty"
+      ]
+    },
+    "idRef": {
+      "type": "string",
+      "minLength": 1
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    }
+  }
+}

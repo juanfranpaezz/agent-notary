@@ -1,0 +1,438 @@
+package com.agentnotary.sdk;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+
+/**
+ * The thin ingest/replay client: the minimum an outside program needs to send events in and get an
+ * acta back, against the notary as it actually runs today.
+ *
+ * <p><b>Thin means thin.</b> {@code java.net.http.HttpClient} from the JDK, Jackson, and the schema
+ * set. No framework, no abstraction layer, no configuration system, no retry policy, no connection
+ * pool tuning, no builder-of-builders. Four operations, because four is what the pilot week-1 replay
+ * needs: register a mandate, submit an action, read an acta back, fetch the notary public key. The
+ * offline verification step is NOT here - it already exists as {@code acta-verify.jar} and
+ * {@link FidezReplayCli} shells it, because re-implementing a verifier inside the client is exactly
+ * how a verifier stops being independent.
+ *
+ * <p><b>Every request is validated before it leaves and every response is validated when it lands.</b>
+ * That is not belt-and-braces: Jackson SILENTLY DROPS an unknown field, so a misspelt
+ * {@code clientActionRef} would be dropped by the server, and a retried POST after a timeout would
+ * then produce a second acta and a second debit with nothing anywhere reporting a problem. The
+ * request-side check turns that into a named failure before the money moves.
+ *
+ * <p><b>What a failure MEANS, which is the whole reason there are two of them.</b> A 4xx is a
+ * {@link FidezRefusedException}: the notary read the input, said no, and wrote nothing - there the
+ * client really does know. Any other unexpected status is a {@link FidezOutcomeUnknownException}: the
+ * notary may or may not have acted, and this client will not pretend otherwise, because a 500 that
+ * arrives AFTER the ledger write is exactly the case where "nothing happened" is the sentence that
+ * produces a second debit. Both extend {@link FidezCallFailure}, so one catch block covers the HTTP
+ * failures of every method, and both carry the status and the raw body.
+ *
+ * <p><b>What this client deliberately CANNOT do</b>, stated so nobody assumes otherwise: it does not
+ * amend a mandate, it does not read the chain audit endpoint, it does not verify a signature, it does
+ * not retry, it does not persist anything, it does not speak MCP, and it has no notion of a partner
+ * account or of authentication - the notary exposes none today.
+ */
+public final class FidezClient {
+
+    /** Every PEM starts with this, whatever label follows it. The only check there is for a key. */
+    private static final String PEM_HEADER_PREFIX = "-----BEGIN";
+
+    private final URI baseUri;
+    private final HttpClient http;
+
+    public FidezClient(URI baseUri) {
+        this(baseUri, HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build());
+    }
+
+    /** The environment variable the constructors without an explicit key read it from. Never argv. */
+    public static final String API_KEY_ENV = "FIDEZ_API_KEY";
+
+    /** The notary API key; sent as {@code Authorization: Bearer} on every write and every read of principal
+     *  data (not on the public-key read), never logged or echoed. */
+    private final String apiKeyOrNull;
+
+    /** Explicit key (FIX 1 of 2026-09-24: the notary refuses every write without one, HTTP 401). */
+    public FidezClient(URI baseUri, String apiKey) {
+        this(baseUri, HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build(), apiKey);
+    }
+
+    /** Reads the key from the environment variable {@value #API_KEY_ENV}. */
+    public FidezClient(URI baseUri, HttpClient http) {
+        this(baseUri, http, System.getenv(API_KEY_ENV));
+    }
+
+    public FidezClient(URI baseUri, HttpClient http, String apiKey) {
+        this.apiKeyOrNull = apiKey == null || apiKey.isBlank() ? null : apiKey.trim();
+        this.baseUri = baseUri;
+        this.http = http;
+    }
+
+    /**
+     * {@code POST /api/mandates}. The request is checked against {@code fidez-mandate-request} before
+     * it is sent and the registered mandate against {@code fidez-mandate} when it comes back.
+     *
+     * @throws FidezRefusedException when the notary refuses the input (a named code, nothing registered)
+     */
+    public JsonNode registerMandate(JsonNode mandateRequest) {
+        FidezSchemas.requireValid(FidezSchemas.MANDATE_REQUEST, mandateRequest,
+                "the mandate registration request this client was about to send");
+        HttpResponse<String> response = postJson("/api/mandates", mandateRequest);
+        if (response.statusCode() != 201) {
+            throw httpFailure(response, "POST /api/mandates", null,
+                    "Re-read the mandates of this principal before registering again: a blind "
+                            + "re-registration after a write that DID land registers it twice.");
+        }
+        JsonNode mandate = FidezSchemas.parse(response.body());
+        FidezSchemas.requireValid(FidezSchemas.MANDATE, mandate,
+                "the mandate returned by POST /api/mandates");
+        return mandate;
+    }
+
+    /**
+     * {@code POST /api/actions}. Returns the signed acta.
+     *
+     * <p><b>A FAILING acta is not an error and this method does not treat it as one.</b> An action that
+     * violates a rule is WITNESSED: HTTP 201 with a signed acta whose verdicts say FAIL and name the
+     * rule. Only an input that is not a well-formed action at all is refused, and that is the
+     * exception. Read {@code verdicts} to learn whether the action was within the mandate; read the
+     * absence of an exception to learn only that a receipt exists.
+     *
+     * <p><b>A non-201 is NOT one thing.</b> Only a 4xx is a refusal, and only there is it true that
+     * nothing was posted. On any other unexpected status the write may have landed before the answer
+     * went wrong, so this method reports the outcome as UNKNOWN and hands back the status, the raw
+     * body and the {@code clientActionRef} that was sent - that ref is the key the caller asks the
+     * notary with later, and it is the only thing that turns an unknown into a fact without risking a
+     * second debit.
+     *
+     * @throws FidezRefusedException on a 4xx refusal - nothing posted to the ledger, no acta emitted
+     * @throws FidezOutcomeUnknownException on any other unexpected status - the action may or may not
+     *     have been posted; resolve it by the {@code clientActionRef}, never by a blind retry
+     */
+    public JsonNode submitAction(JsonNode actionEventRequest) {
+        FidezSchemas.requireValid(FidezSchemas.ACTION_EVENT_REQUEST, actionEventRequest,
+                "the action event this client was about to submit");
+        HttpResponse<String> response = postJson("/api/actions", actionEventRequest);
+        if (response.statusCode() != 201) {
+            JsonNode ref = actionEventRequest.path("clientActionRef");
+            String clientActionRef = ref.isTextual() ? ref.asText() : null;
+            throw httpFailure(response, "POST /api/actions", clientActionRef,
+                    clientActionRef == null
+                            ? "This submission carried NO clientActionRef, so there is no key to ask the "
+                                    + "notary about afterwards and no safe way to retry it. Send a "
+                                    + "clientActionRef on every action, for exactly this moment."
+                            : "Ask the notary whether an acta already exists for the clientActionRef this "
+                                    + "call sent, and re-submit ONLY if it does not. Re-submitting the same "
+                                    + "action with the SAME clientActionRef is safe - the notary answers "
+                                    + "with the acta it already wrote; re-submitting it with a NEW one is a "
+                                    + "second debit.");
+        }
+        JsonNode acta = FidezSchemas.parse(response.body());
+        FidezSchemas.requireValid(FidezSchemas.ACTA, acta, "the acta returned by POST /api/actions");
+        return acta;
+    }
+
+    /**
+     * {@code GET /api/actas/{actaId}} - the same JSON shape the offline verifier CLI reads.
+     *
+     * <p>Fails with the SAME exception family as the two write methods: a caller should not have to
+     * remember which method it called to know what to catch.
+     *
+     * @throws FidezRefusedException on a 4xx - the notary will not give this acta (404 included)
+     * @throws FidezOutcomeUnknownException on any other unexpected status - this call wrote nothing,
+     *     so what is unknown is only whether the acta exists
+     */
+    public JsonNode getActa(String actaId) {
+        HttpResponse<String> response = getAuthenticated("/api/actas/" + actaId);
+        if (response.statusCode() != 200) {
+            throw httpFailure(response, "GET /api/actas/" + actaId, null,
+                    "This call is a READ and wrote nothing, so no ledger state is in doubt: only "
+                            + "whether the acta exists is unknown. Read it again once the notary answers.");
+        }
+        JsonNode acta = FidezSchemas.parse(response.body());
+        FidezSchemas.requireValid(FidezSchemas.ACTA, acta, "the acta returned by GET /api/actas/" + actaId);
+        return acta;
+    }
+
+    /**
+     * {@code GET /api/notary/public-key} - the PEM the offline verifier is handed alongside an acta.
+     *
+     * <p>The body is checked to actually BE a PEM before it is returned. Pointed at something that is
+     * not the notary, this method used to hand back whatever arrived - a JSON fragment typed as a
+     * public key, which then fails much later, somewhere unrelated, as a signature that does not
+     * verify. There is no schema for this endpoint (it answers {@code text/plain}), so the check is
+     * the PEM header itself.
+     *
+     * @throws FidezUnusableResponseException when the endpoint answers 200 with something that is not
+     *     a PEM at all
+     */
+    public String notaryPublicKeyPem() {
+        HttpResponse<String> response = get("/api/notary/public-key", HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() != 200) {
+            throw httpFailure(response, "GET /api/notary/public-key", null,
+                    "This call is a READ and wrote nothing; the key was simply not obtained. Do NOT fall "
+                            + "back to a cached or hand-made key to verify an acta.");
+        }
+        String body = response.body();
+        if (body == null || !body.stripLeading().startsWith(PEM_HEADER_PREFIX)) {
+            throw new FidezUnusableResponseException("GET /api/notary/public-key answered HTTP 200 with "
+                    + "something that is not a PEM public key (it does not start with " + PEM_HEADER_PREFIX
+                    + "). This is what a request to the wrong host looks like, and returning it as a key "
+                    + "turns into a signature that does not verify, much later and somewhere unrelated. "
+                    + "What came back instead: " + preview(body),
+                    response.statusCode(), body);
+        }
+        return body;
+    }
+
+    /** True once the notary answers its public-key endpoint. Used to wait for a just-started server. */
+    public boolean isUp() {
+        try {
+            return get("/api/notary/public-key", HttpResponse.BodyHandlers.discarding()).statusCode() == 200;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * The one place a non-success status becomes an exception, so that every method says the same
+     * thing about the same status.
+     *
+     * <p><b>The split is the point.</b> A 4xx means the notary read the request and refused it: that
+     * is the ONLY family where "nothing was posted to the ledger and no acta exists" is a fact this
+     * client knows. Every other unexpected status - a 2xx that is not the success status, a redirect,
+     * a 5xx, a gateway timeout - leaves the outcome genuinely UNKNOWN, and a client for a system that
+     * moves money must say unknown rather than guess the comfortable answer.
+     *
+     * @param howToResolveUnknown what the CALLER should do about an unknown outcome; it goes in the
+     *     message because an exception that reports an unknown without saying how to resolve it just
+     *     moves the decision to whoever is least equipped to make it
+     */
+    private FidezCallFailure httpFailure(HttpResponse<String> response, String what,
+                                         String clientActionRefOrNull, String howToResolveUnknown) {
+        int status = response.statusCode();
+        boolean refused = status >= 400 && status < 500;
+        return refused
+                ? refusal(response, what)
+                : new FidezOutcomeUnknownException(what, status, parseCode(response.body()),
+                        response.body(), clientActionRefOrNull, howToResolveUnknown);
+    }
+
+    /** The refusal code the notary named, or {@code UNPARSEABLE_REFUSAL} when the body is not one. */
+    private String parseCode(String body) {
+        try {
+            JsonNode parsed = FidezSchemas.parse(body);
+            return FidezSchemas.violations(FidezSchemas.INGEST_REFUSAL, parsed).isEmpty()
+                    ? parsed.get("code").asText()
+                    : "UNPARSEABLE_REFUSAL";
+        } catch (RuntimeException e) {
+            return "UNPARSEABLE_REFUSAL";
+        }
+    }
+
+    private static String preview(String body) {
+        if (body == null) {
+            return "(no body)";
+        }
+        return body.length() <= 300 ? body : body.substring(0, 300) + "... (truncated)";
+    }
+
+    private FidezRefusedException refusal(HttpResponse<String> response, String what) {
+        String code = "UNPARSEABLE_REFUSAL";
+        String message = response.body();
+        try {
+            JsonNode body = FidezSchemas.parse(response.body());
+            // A refusal that does not match the refusal schema is itself a finding, so surface the
+            // violations rather than guessing at the fields.
+            java.util.List<String> violations =
+                    FidezSchemas.violations(FidezSchemas.INGEST_REFUSAL, body);
+            if (violations.isEmpty()) {
+                code = body.get("code").asText();
+                message = body.get("message").asText();
+            } else {
+                message = response.body() + " [does not match " + FidezSchemas.INGEST_REFUSAL + ": "
+                        + String.join("; ", violations) + "]";
+            }
+        } catch (RuntimeException e) {
+            // keep the raw body in the message
+        }
+        return new FidezRefusedException(what, response.statusCode(), code, message, response.body());
+    }
+
+    private HttpResponse<String> postJson(String path, JsonNode body) {
+        if (apiKeyOrNull == null) {
+            throw new FidezMissingCredentialException("POST " + path);
+        }
+        HttpRequest request = HttpRequest.newBuilder(baseUri.resolve(path))
+                .header("Authorization", "Bearer " + apiKeyOrNull)
+                .header("Content-Type", "application/json")
+                .timeout(Duration.ofSeconds(30))
+                .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
+                .build();
+        return send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    /** Reads of principal data (ROUND 2 of 2026-09-24): the notary answers only the key's own principal,
+     *  401 without a key, so a keyless client fails here, before the wire, exactly like a keyless write. */
+    private HttpResponse<String> getAuthenticated(String path) {
+        if (apiKeyOrNull == null) {
+            throw new FidezMissingCredentialException("GET " + path);
+        }
+        HttpRequest request = HttpRequest.newBuilder(baseUri.resolve(path))
+                .header("Authorization", "Bearer " + apiKeyOrNull)
+                .timeout(Duration.ofSeconds(30))
+                .GET()
+                .build();
+        return send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private <T> HttpResponse<T> get(String path, HttpResponse.BodyHandler<T> handler) {
+        HttpRequest request = HttpRequest.newBuilder(baseUri.resolve(path))
+                .timeout(Duration.ofSeconds(30))
+                .GET()
+                .build();
+        return send(request, handler);
+    }
+
+    private <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> handler) {
+        try {
+            return http.send(request, handler);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Request to " + request.uri() + " failed", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while calling " + request.uri(), e);
+        }
+    }
+
+    /** Convenience: a mutable JSON object to build a request in, without dragging in a DTO layer. */
+    public static ObjectNode object() {
+        return FidezSchemas.mapper().createObjectNode();
+    }
+
+    /**
+     * Every way a call to a REACHABLE notary can fail, with the status and the RAW body always
+     * attached - whichever of the methods was called. Catch this to handle them all; catch a subtype
+     * to act on WHAT IS KNOWN, which is the distinction that decides whether a retry is safe.
+     *
+     * <p>A body that arrives with the right status but the wrong SHAPE is a
+     * {@code FidezSchemas.FidezSchemaViolation} instead: that is the contract being broken, not the
+     * call failing.
+     */
+    /** A write attempted with no API key: refused CLIENT-SIDE, before any network call. */
+    public static final class FidezMissingCredentialException extends IllegalStateException {
+
+        private static final long serialVersionUID = 1L;
+
+        FidezMissingCredentialException(String what) {
+            super(what + " was not sent: this client has no API key. Pass it to the FidezClient constructor or "
+                    + "set the environment variable " + API_KEY_ENV + ". The notary refuses every "
+                    + "write, and every read of principal data, without one (HTTP 401).");
+        }
+    }
+
+    public abstract static class FidezCallFailure extends RuntimeException {
+
+        private static final long serialVersionUID = 1L;
+
+        private final int httpStatus;
+        private final String code;
+        private final String responseBody;
+
+        FidezCallFailure(String message, int httpStatus, String code, String responseBody) {
+            super(message);
+            this.httpStatus = httpStatus;
+            this.code = code;
+            this.responseBody = responseBody;
+        }
+
+        public int httpStatus() {
+            return httpStatus;
+        }
+
+        /** The refusal code the notary named, or {@code UNPARSEABLE_REFUSAL} when it named none. */
+        public String code() {
+            return code;
+        }
+
+        /** The response body exactly as it came off the wire, so nobody has to re-parse the message. */
+        public String responseBody() {
+            return responseBody;
+        }
+    }
+
+    /**
+     * The notary refused the input: a named code, nothing posted to the ledger, NO acta emitted. This
+     * is categorically different from an acta whose verdicts say FAIL, which IS a receipt.
+     *
+     * <p><b>Only a 4xx produces this.</b> The "nothing was posted" sentence is a claim about the
+     * ledger, and it is only true when the notary rejected the request before acting on it. It used to
+     * be attached to every non-201, including 5xx - which is the one status where it can be exactly
+     * backwards, and where believing it produces a second debit.
+     */
+    public static final class FidezRefusedException extends FidezCallFailure {
+
+        private static final long serialVersionUID = 1L;
+
+        FidezRefusedException(String what, int httpStatus, String code, String message, String body) {
+            super(what + " was REFUSED with HTTP " + httpStatus + " " + code + ": " + message
+                    + " (a 4xx: the notary read this request and rejected it, so nothing was posted to "
+                    + "the ledger and no acta exists)", httpStatus, code, body);
+        }
+    }
+
+    /**
+     * The notary answered a status this client does not model, and the outcome is genuinely UNKNOWN.
+     *
+     * <p>This is the honest answer to a 500, a 502, a redirect, or a 2xx that is not the documented
+     * success status: the write may have landed and the answer gone wrong afterwards. The exception
+     * carries the status, the raw body and the {@code clientActionRef} that was sent, because those
+     * three are what a caller needs to turn the unknown into a fact - ask the notary about the ref -
+     * instead of guessing with a retry.
+     */
+    public static final class FidezOutcomeUnknownException extends FidezCallFailure {
+
+        private static final long serialVersionUID = 1L;
+
+        private final String clientActionRef;
+
+        FidezOutcomeUnknownException(String what, int httpStatus, String code, String body,
+                                     String clientActionRefOrNull, String howToResolve) {
+            super(what + " returned HTTP " + httpStatus + " and the OUTCOME IS UNKNOWN: only a 4xx is a "
+                    + "refusal, so on this status the notary MAY OR MAY NOT have acted. Do not retry "
+                    + "blindly - a retry after a write that DID land is how one payment becomes two. "
+                    + howToResolve
+                    + (clientActionRefOrNull == null
+                            ? "" : " clientActionRef sent: '" + clientActionRefOrNull + "'.")
+                    + " Raw body: " + preview(body), httpStatus, code, body);
+            this.clientActionRef = clientActionRefOrNull;
+        }
+
+        /** The idempotency key this call SENT, or {@code null} if the call carried none. */
+        public String clientActionRef() {
+            return clientActionRef;
+        }
+    }
+
+    /**
+     * The call succeeded at the HTTP level and the body is not usable as what the endpoint promises -
+     * a public-key endpoint answering JSON, for instance. Returning it would push the failure to
+     * whoever later tries to verify a signature with it.
+     */
+    public static final class FidezUnusableResponseException extends FidezCallFailure {
+
+        private static final long serialVersionUID = 1L;
+
+        FidezUnusableResponseException(String message, int httpStatus, String body) {
+            super(message, httpStatus, "UNUSABLE_RESPONSE", body);
+        }
+    }
+}

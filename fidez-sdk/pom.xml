@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.agentnotary</groupId>
+        <artifactId>agent-notary-parent</artifactId>
+        <version>0.1.0-beta1</version>
+    </parent>
+
+    <artifactId>fidez-sdk</artifactId>
+    <name>fidez-sdk</name>
+    <description>
+        The narrow SDK slice: the JSON Schemas DERIVED FROM the actas this system actually emits, a
+        validator wired into the build so a format drift turns a check red instead of rotting a
+        document silently, and a thin ingest/replay client (java.net.http only - no framework, no
+        abstraction layer, no configuration system). The MCP protocol layer is deliberately ABSENT.
+    </description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.networknt</groupId>
+            <artifactId>json-schema-validator</artifactId>
+            <version>1.4.3</version>
+        </dependency>
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <resources>
+            <!-- The schemas are NOT copied into this module: the repo-root schemas/ directory IS the
+                 canonical location (one copy, no drift between a source and a packaged duplicate), and
+                 it is put on this module's classpath and into its jar from there. -->
+            <resource>
+                <directory>${project.basedir}/../schemas</directory>
+                <targetPath>schemas</targetPath>
+            </resource>
+        </resources>
+    </build>
+</project>

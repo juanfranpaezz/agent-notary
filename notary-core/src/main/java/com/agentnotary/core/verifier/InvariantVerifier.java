@@ -1,5 +1,7 @@
 package com.agentnotary.core.verifier;
 
+import com.agentnotary.core.ledger.LedgerAccountRef;
+import com.agentnotary.core.ledger.LedgerEffect;
 import com.agentnotary.core.model.ActionEventCore;
 import com.agentnotary.core.model.HumanApproval;
 import com.agentnotary.core.model.MandateSnapshot;
@@ -27,6 +29,21 @@ public final class InvariantVerifier {
     public static final String APPROVAL_VALID = "APPROVAL_VALID";
     public static final String RAIL_MATCH = "RAIL_MATCH";
     public static final String CHAIN_CONTINUITY = "CHAIN_CONTINUITY";
+
+    /** {@link #MANDATE_RESPECTED} sub-rule (finding B09, 2026-09-22): the account this record debited is
+     *  not the account the cited mandate was granted over. */
+    public static final String PRINCIPAL_NOT_BOUND_TO_MANDATE = "PRINCIPAL_NOT_BOUND_TO_MANDATE";
+
+    /** {@link #APPROVAL_VALID} sub-rule (finding A18, 2026-09-22): the approver is not on the mandate
+     *  approver allow-list. An EMPTY allow-list authorises nobody. */
+    public static final String APPROVAL_APPROVER_NOT_AUTHORIZED = "APPROVAL_APPROVER_NOT_AUTHORIZED";
+
+    /** {@link #APPROVAL_VALID} sub-rule (finding A18, 2026-09-22): the approval carries no signature. */
+    public static final String APPROVAL_SIGNATURE_MISSING = "APPROVAL_SIGNATURE_MISSING";
+
+    /** {@link #APPROVAL_VALID} sub-rule (finding A19, 2026-09-22): the approval states no end to its own
+     *  validity, so it would never expire. */
+    public static final String APPROVAL_VALIDITY_WINDOW_MISSING = "APPROVAL_VALIDITY_WINDOW_MISSING";
 
     /**
      * The rule name a FRESHLY BUILT acta carries in place of {@link #CHAIN_CONTINUITY} (open item O8 of
@@ -244,9 +261,89 @@ public final class InvariantVerifier {
     public static Verdict mandateRespected(MandateSnapshot mandate, ActionEventCore event,
                                            long cumulativeDayTotalMinorIncludingThis, Instant receivedAt,
                                            long maxTimestampSkewSeconds) {
+        return mandateRespected(mandate, event, cumulativeDayTotalMinorIncludingThis, receivedAt,
+                maxTimestampSkewSeconds, null);
+    }
+
+    /**
+     * Invariant 3, with the PRINCIPAL BINDING (finding B09, adversarial false-PASS measurement
+     * 2026-09-22 - the worst defect that run found).
+     *
+     * <p><b>Why this argument exists and why the failure lives HERE.</b> Until 2026-09-22 nothing in a
+     * sealed acta tied the mandate an action cited to the account the action actually debited:
+     * {@code MandateSnapshot} had no {@code principalId} at all. An acta whose ledger effect debited
+     * {@code principal:someone-else:USD} while citing a mandate registered to another principal
+     * verified {@code OVERALL=PASS}, with hashes and signature intact, and no check anywhere - online or
+     * offline - could have caught it, because the fact needed to catch it was not in the record. Every
+     * other limit (per-transaction, per-day, currency, counterparty lists) is enforced against the
+     * mandate, so an unbound mandate makes the whole enforcement surface sidesteppable by naming a
+     * different principal.
+     *
+     * <p>It is a MANDATE_RESPECTED sub-rule and not a MONEY_CONSERVATION one on purpose.
+     * {@code MONEY_CONSERVATION} answers an ACCOUNTING question - do the two legs balance, and does the
+     * movement equal the amount the action declared. This is an AUTHORITY question - a mandate is an
+     * authorisation granted BY a principal OVER that principal's account, so "may this mandate debit
+     * this account at all" is the first and most basic thing being within a mandate means. An auditor
+     * reading {@code MANDATE_RESPECTED=FAIL[PRINCIPAL_NOT_BOUND_TO_MANDATE]} learns the right thing;
+     * the same failure under {@code MONEY_CONSERVATION} would read as an arithmetic error.
+     *
+     * <p>It is checked FIRST, before amount, currency and counterparty, because those limits are
+     * meaningless until it is known whose money is being moved.
+     *
+     * <p><b>It is checked on the PRINCIPAL-SCOPED LEG, not on the debit leg.</b> A refund moves money
+     * INTO the principal, so for a refund the principal is the CREDIT side and the debit side is the
+     * counterparty. A debit-only version of this rule was written first and measured on 2026-09-22: it
+     * turned {@code ActaStoreAdversarialTest.perDayBucket_cannotWrapNegative_MR5b} RED, because that
+     * test ingests a refund - a FALSE FAIL on an honest action, which is the one kind of error this
+     * check must not introduce. The rule below is action-type agnostic and still refuses the B09 attack,
+     * whose debit leg is {@code principal:someone-else:USD}.
+     *
+     * @param ledgerEffectOrNull the posting this record actually made. When {@code null} the binding
+     *        CANNOT be checked and is skipped - the 3-arg and 5-arg overloads pass {@code null}, so they
+     *        are for narrow unit checks only and must never carry a verdict into an acta. Both
+     *        verdict-bearing call sites ({@code ActaBuilder}, {@code ActaOfflineVerifier}) supply it.
+     */
+    public static Verdict mandateRespected(MandateSnapshot mandate, ActionEventCore event,
+                                           long cumulativeDayTotalMinorIncludingThis, Instant receivedAt,
+                                           long maxTimestampSkewSeconds,
+                                           LedgerEffect ledgerEffectOrNull) {
         if (mandate == null) {
             return Verdict.fail(MANDATE_RESPECTED, "MANDATE_VERSION_UNKNOWN",
                     "MANDATE_VERSION_UNKNOWN: the referenced mandate id/version is not registered");
+        }
+        if (ledgerEffectOrNull != null) {
+            LedgerAccountRef principalLeg = null;
+            if (ledgerEffectOrNull.debitAccountRef() != null
+                    && LedgerAccountRef.SCOPE_PRINCIPAL.equals(ledgerEffectOrNull.debitAccountRef().scope())) {
+                principalLeg = ledgerEffectOrNull.debitAccountRef();
+            } else if (ledgerEffectOrNull.creditAccountRef() != null
+                    && LedgerAccountRef.SCOPE_PRINCIPAL.equals(ledgerEffectOrNull.creditAccountRef().scope())) {
+                principalLeg = ledgerEffectOrNull.creditAccountRef();
+            }
+            String mandatePrincipal = normalizeId(mandate.principalId());
+            if (isBlank(mandatePrincipal)) {
+                return Verdict.fail(MANDATE_RESPECTED, PRINCIPAL_NOT_BOUND_TO_MANDATE,
+                        PRINCIPAL_NOT_BOUND_TO_MANDATE + ": the mandate snapshot names no principal, so "
+                                + "nothing in this record says whose money mandate " + mandate.mandateId()
+                                + " v" + mandate.version() + " was allowed to move. An acta that cannot "
+                                + "answer that question cannot be relied on for any other limit either.");
+            }
+            if (principalLeg == null) {
+                return Verdict.fail(MANDATE_RESPECTED, PRINCIPAL_NOT_BOUND_TO_MANDATE,
+                        PRINCIPAL_NOT_BOUND_TO_MANDATE + ": neither leg of this posting is a "
+                                + LedgerAccountRef.SCOPE_PRINCIPAL + "-scoped account (debit "
+                                + ledgerEffectOrNull.debitAccountId() + ", credit "
+                                + ledgerEffectOrNull.creditAccountId() + "), so no account in this "
+                                + "record can be matched against the mandate that authorised it.");
+            }
+            if (!equalIds(principalLeg.idRef(), mandate.principalId())) {
+                return Verdict.fail(MANDATE_RESPECTED, PRINCIPAL_NOT_BOUND_TO_MANDATE,
+                        PRINCIPAL_NOT_BOUND_TO_MANDATE + ": this record moves the money of principal "
+                                + principalLeg.idRef() + " but cites mandate " + mandate.mandateId()
+                                + " v" + mandate.version() + ", which was granted by principal "
+                                + mandate.principalId() + ". A mandate authorises movement of ITS OWN "
+                                + "principal account and no other.");
+            }
         }
         if (event.amountMinor() <= 0) {
             return Verdict.fail(MANDATE_RESPECTED, "INVALID_AMOUNT",
@@ -377,6 +474,38 @@ public final class InvariantVerifier {
             return Verdict.fail(APPROVAL_VALID, "APPROVAL_APPROVER_UNIDENTIFIED",
                     "APPROVAL_APPROVER_UNIDENTIFIED: the approval names no approver");
         }
+        // A18, 2026-09-22. ACTA-SPEC section 2 says a mandate carries "approval rules: which actions
+        // need a human approval AND WHO CAN GIVE IT". The second half had no field, so the measurement
+        // approved a 1,000,000 payment with approverId=random-guy and got APPROVAL_VALID=PASS. This is
+        // FAIL-CLOSED by design: an empty allow-list authorises NOBODY. A mandate that sets a threshold
+        // without naming an approver has stated half an approval rule, and half an approval rule is not
+        // one. Deliberately NOT the counterpartyAllowList convention, where empty means unrestricted.
+        Set<String> authorisedApprovers = normalizeAll(mandate.approverAllowList());
+        if (!authorisedApprovers.contains(normalizeId(approvalOrNull.approverId()))) {
+            return Verdict.fail(APPROVAL_VALID, APPROVAL_APPROVER_NOT_AUTHORIZED,
+                    APPROVAL_APPROVER_NOT_AUTHORIZED + ": " + approvalOrNull.approverId() + " is not on "
+                            + "mandate " + mandate.mandateId() + " v" + mandate.version() + " approver "
+                            + "allow-list " + mandate.approverAllowList() + (authorisedApprovers.isEmpty()
+                            ? ". That list is EMPTY, which authorises nobody: this mandate requires an "
+                            + "approval above " + mandate.approvalRequiredThresholdMinor() + " but never "
+                            + "said who may give it, so no approval can satisfy it."
+                            : ". An approval from an identity on no list is a typed string, not an "
+                            + "authorisation."));
+        }
+        // A18, other half. ACTA-SPEC section 4 clause 4 requires "approval signature valid". The field
+        // did not exist. It exists now and is inside the signed canonical facts, and a blank one is
+        // refused. HONEST LIMIT, stated because it matters: this build checks that a signature is
+        // PRESENT, not that it verifies - there is no approver key registry to verify it against, and
+        // inventing one (who registers an approver key, how it rotates, who may revoke it) is a product
+        // decision and not an implementation detail. Presence stops an approval with nothing attached;
+        // it does NOT stop whoever can mint an approval from minting bytes here too. The allow-list
+        // above, not this check, is what closes A18.
+        if (isBlank(approvalOrNull.approvalSignatureBase64())) {
+            return Verdict.fail(APPROVAL_VALID, APPROVAL_SIGNATURE_MISSING,
+                    APPROVAL_SIGNATURE_MISSING + ": approval " + approvalOrNull.approvalId() + " carries "
+                            + "no approvalSignatureBase64. An approval nobody can be held to is not an "
+                            + "approval.");
+        }
         StringBuilder mismatches = new StringBuilder();
         if (!approvalOrNull.mandateId().equals(mandate.mandateId()) || approvalOrNull.mandateVersion() != mandate.version()) {
             mismatches.append("mandate ").append(approvalOrNull.mandateId()).append(" v").append(approvalOrNull.mandateVersion())
@@ -407,6 +536,18 @@ public final class InvariantVerifier {
             return Verdict.fail(APPROVAL_VALID, "APPROVAL_AFTER_ACTION",
                     "APPROVAL_AFTER_ACTION: approved at " + approvalOrNull.approvedAt()
                             + " is after the action at " + event.occurredAt());
+        }
+        // A19, 2026-09-22: an approval dated 2023-01-01 with validUntil=null passed, because a null
+        // window was read as an UNBOUNDED one - one ancient sign-off stayed spendable forever and a
+        // third party read it as a current authorisation. ACTA-SPEC section 4 clause 4 requires the
+        // approval be "inside its validity window"; an approval with no stated end has no window to be
+        // inside, so the clause cannot be evaluated and the approval is refused rather than assumed.
+        if (approvalOrNull.validUntil() == null) {
+            return Verdict.fail(APPROVAL_VALID, APPROVAL_VALIDITY_WINDOW_MISSING,
+                    APPROVAL_VALIDITY_WINDOW_MISSING + ": approval " + approvalOrNull.approvalId()
+                            + " was approved at " + approvalOrNull.approvedAt() + " and states no "
+                            + "validUntil, so it would never expire. An approval must name the instant "
+                            + "it stops being usable.");
         }
         if (approvalOrNull.validUntil() != null && approvalOrNull.validUntil().isBefore(event.occurredAt())) {
             return Verdict.fail(APPROVAL_VALID, "APPROVAL_EXPIRED",

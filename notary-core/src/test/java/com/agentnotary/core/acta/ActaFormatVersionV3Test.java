@@ -46,10 +46,10 @@ class ActaFormatVersionV3Test {
 
     @Test
     void thisBuildDeclaresV3_andItsSignatureDomainMovedInLockstep() {
-        assertEquals("agent-notary-acta/v3", ActaCanonical.ACTA_FORMAT_VERSION);
-        assertEquals("agent-notary:acta:v3:", ActaCanonical.SIGNATURE_DOMAIN);
+        assertEquals("agent-notary-acta/v4", ActaCanonical.ACTA_FORMAT_VERSION);
+        assertEquals("agent-notary:acta:v4:", ActaCanonical.SIGNATURE_DOMAIN);
         assertTrue(new String(ActaCanonical.signatureMessage("f".repeat(64)),
-                java.nio.charset.StandardCharsets.UTF_8).startsWith("agent-notary:acta:v3:"));
+                java.nio.charset.StandardCharsets.UTF_8).startsWith("agent-notary:acta:v4:"));
     }
 
     @Test
@@ -57,7 +57,7 @@ class ActaFormatVersionV3Test {
         KeyPair keyPair = BcMlDsaSigner.generateKeyPair();
         ActaRecord acta = freshActa(keyPair);
 
-        assertEquals("agent-notary-acta/v3", acta.actaFormatVersion());
+        assertEquals("agent-notary-acta/v4", acta.actaFormatVersion());
         assertNull(ActaCanonical.formatRejectionReasonOrNull(acta));
         assertTrue(ActaOfflineVerifier.verify(acta, keyPair.getPublic().getEncoded()).overallPass());
     }

@@ -106,7 +106,7 @@ class InvariantVerifierAdversarialTest {
     }
 
     private static HumanApproval approval(String approvalId, String approverId, MandateSnapshot mandate) {
-        return new HumanApproval(approvalId, approverId, NOW.minusSeconds(60), null, mandate.mandateId(),
+        return com.agentnotary.core.TestFixtures.signedApproval(approvalId, approverId, NOW.minusSeconds(60), null, mandate.mandateId(),
                 mandate.version(), "vendor-a", 5_000L, "USD");
     }
 

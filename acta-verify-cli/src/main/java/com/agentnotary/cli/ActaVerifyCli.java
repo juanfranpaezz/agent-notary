@@ -109,20 +109,45 @@ public final class ActaVerifyCli {
         out.println(padLabel("TRUST_ANCHOR") + anchor.label() + "  " + anchor.detail());
         out.println(padLabel("HASH_INTEGRITY") + verdictLabel(outcome.hashIntegrityOk()) + "  " + outcome.hashIntegrityDetail());
         out.println(padLabel("SIGNATURE") + verdictLabel(outcome.signatureOk()) + "  " + outcome.signatureDetail());
+        // EVIDENCE_GRADE (2026-09-22): the grade is no longer taken on the notary's word. It is
+        // re-derived from the acta's own rail evidence by ActaOfflineVerifier, independently of the
+        // builder that sealed it, and a disagreement is a FIRST-CLASS failure - its own named line here,
+        // EVIDENCE_GRADE_MISMATCH in the detail, OVERALL: FAIL, exit code 1 - never a warning.
+        // A4 (2026-09-22): "could not be re-derived" is NOT "was refuted", and printing FAIL for both
+        // accuses an honest, lawfully-erased record of carrying a wrong grade. Three distinct states
+        // now: PASS (re-derived, agrees), FAIL (re-derived, DISAGREES - the real mismatch), and
+        // N/A (no re-derivation was possible at all: body erased, or an unsupported acta format).
+        // N/A is not a pass - OVERALL still fails - but it never states an accusation.
+        boolean gradeWasRederived = outcome.rederivedEvidenceGradeOrNull() != null;
+        out.println(padLabel("EVIDENCE_GRADE")
+                + (gradeWasRederived ? verdictLabel(outcome.evidenceGradeOk()) : "N/A ") + "  "
+                + outcome.evidenceGradeDetail());
         for (Verdict v : outcome.recomputedVerdicts()) {
             out.println(padLabel(v.rule()) + verdictLabel(v.pass()) + "  " + v.detail());
         }
         out.println();
 
-        boolean integrityHeld = outcome.hashIntegrityOk() && outcome.signatureOk() && !anchor.pinMismatch();
+        boolean integrityHeld = outcome.hashIntegrityOk() && outcome.signatureOk() && !anchor.pinMismatch()
+                && outcome.evidenceGradeOk();
         String headerQualifier = integrityHeld
                 ? "verified: these values are covered by the signature checked above"
-                : "CLAIMED BY THE FILE, NOT VERIFIED -- integrity did not hold above, so nothing in this "
+                : "CLAIMED BY THE FILE, NOT VERIFIED -- a check above did not hold, so nothing in this "
                         + "line is evidence of anything";
         out.println("Acta header (" + headerQualifier + ")");
         out.println("  actaId         " + acta.actaId());
         out.println("  chain seq      " + acta.chainSeq());
-        out.println("  evidence grade " + acta.evidenceGrade()
+        String gradeQualifier;
+        if (outcome.evidenceGradeOk()) {
+            gradeQualifier = "";
+        } else if (gradeWasRederived) {
+            gradeQualifier = " -- REFUTED: this acta's own evidence re-derives to "
+                    + outcome.rederivedEvidenceGradeOrNull() + ", see the EVIDENCE_GRADE line above";
+        } else {
+            gradeQualifier = " -- NOT RE-DERIVABLE, which is NOT a refutation: this tool could not "
+                    + "re-derive the grade from this record at all, so the label above is neither "
+                    + "confirmed nor contradicted, see the EVIDENCE_GRADE line";
+        }
+        out.println("  evidence grade " + acta.evidenceGrade() + gradeQualifier
                 + " (source: " + describeEvidenceSource(acta) + ")");
         out.println("  format         " + describeFormat(acta));
         out.println();

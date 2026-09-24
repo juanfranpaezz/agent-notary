@@ -105,8 +105,8 @@ class ActaVerifyCliTest {
         Path keyFile = writePublicKey(dir, "notary-public.pem", keyPair);
 
         BcMlDsaSigner signer = new BcMlDsaSigner(keyPair);
-        MandateSnapshot mandate = new MandateSnapshot("mandate-demo", 1, 10_000L, 25_000L, Set.of("USD"), Set.of(),
-                Set.of("blocked-vendor"), null, Instant.parse("2026-01-01T00:00:00Z"), Instant.parse("2027-01-01T00:00:00Z"));
+        MandateSnapshot mandate = new MandateSnapshot("mandate-demo", 1, "acme", 10_000L, 25_000L, Set.of("USD"), Set.of(),
+                Set.of("blocked-vendor"), null, Set.of(), Instant.parse("2026-01-01T00:00:00Z"), Instant.parse("2027-01-01T00:00:00Z"));
         ActaRecord forgedActa2 = ActaBuilder.build("acta-2", NOW.plusSeconds(1), null, mandate,
                 new ActionEventCore("pay", "vendor-b", 4_000L, "USD", "rail-ref-1", "intent-hash-x", NOW.plusSeconds(1)),
                 null, null, 8_000L,
@@ -150,8 +150,8 @@ class ActaVerifyCliTest {
 
     private static ActaRecord buildPassingActa(KeyPair keyPair, String counterparty, long amountMinor) {
         BcMlDsaSigner signer = new BcMlDsaSigner(keyPair);
-        MandateSnapshot mandate = new MandateSnapshot("mandate-demo", 1, 10_000L, 25_000L, Set.of("USD"), Set.of(),
-                Set.of("blocked-vendor"), null, Instant.parse("2026-01-01T00:00:00Z"), Instant.parse("2027-01-01T00:00:00Z"));
+        MandateSnapshot mandate = new MandateSnapshot("mandate-demo", 1, "acme", 10_000L, 25_000L, Set.of("USD"), Set.of(),
+                Set.of("blocked-vendor"), null, Set.of(), Instant.parse("2026-01-01T00:00:00Z"), Instant.parse("2027-01-01T00:00:00Z"));
         ActionEventCore event = new ActionEventCore("pay", counterparty, amountMinor, "USD", "rail-ref-1", "intent-hash-x", NOW);
         LedgerEffect ledgerEffect = LedgerEffect.ofComposedIds("principal:acme:USD", "counterparty:" + counterparty + ":USD",
                 100_000L, 100_000L - amountMinor, 0L, amountMinor);

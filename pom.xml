@@ -28,6 +28,7 @@
         <module>notary-core</module>
         <module>notary-app</module>
         <module>acta-verify-cli</module>
+        <module>fidez-sdk</module>
     </modules>
 
     <dependencyManagement>

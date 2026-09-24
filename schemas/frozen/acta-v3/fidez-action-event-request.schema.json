@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fidez.dev/schemas/frozen/acta-v3/fidez-action-event-request.schema.json",
+  "title": "Fidez action event submission request",
+  "description": "The body of POST /api/actions. DERIVED FROM the request demo/run-demo.sh actually sends (its submit_action jq literal), widened by the optional members of the Java record com.agentnotary.app.ingest.ActionEventRequest that the demo does not exercise.",
+  "$comment": "FROZEN 2026-09-22, never edited again. This is the schema set as it stood for acta format agent-notary-acta/v3. It exists so the stored HISTORICAL corpus (demo/output, the 2026-09-22 fixtures) still has something true to be validated against after the emitter moved to v4. Live output is validated against schemas/current, never against this. clientActionRef is optional but it is the single most expensive field to get wrong: without it a retried POST after a timeout produces a SECOND acta and a SECOND debit. additionalProperties=false catches a misspelling of it, which Jackson would otherwise drop in silence and turn straight back into the double debit.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "mandateId",
+    "mandateVersion",
+    "actionType",
+    "counterpartyId",
+    "amountMinor",
+    "currency"
+  ],
+  "properties": {
+    "mandateId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "mandateVersion": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "actionType": {
+      "type": "string",
+      "minLength": 1
+    },
+    "counterpartyId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "amountMinor": {
+      "type": "integer"
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "railReference": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "agentIntentHash": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "occurredAt": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "railTimestamp": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "railConfirmation": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "https://fidez.dev/schemas/frozen/acta-v3/fidez-rail-confirmation.schema.json"
+        }
+      ]
+    },
+    "humanApproval": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "https://fidez.dev/schemas/frozen/acta-v3/fidez-human-approval.schema.json"
+        }
+      ]
+    },
+    "clientActionRef": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1
+    }
+  }
+}

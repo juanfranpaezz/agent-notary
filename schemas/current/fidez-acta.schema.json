@@ -1,0 +1,173 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fidez.dev/schemas/current/fidez-acta.schema.json",
+  "title": "Fidez acta (agent-notary-acta/v4)",
+  "description": "The signed receipt this system emits for one witnessed agent money movement. DERIVED FIELD BY FIELD FROM the three actas the system actually emitted on 2026-09-19T17:56:15Z (demo/output/acta1.json, acta2.json, acta3.json), NOT from SDK-MCP-INTERFACE-v0.md, whose section 2.7 still pins agent-notary-acta/v2 and is stale at six points.",
+  "$comment": "actaFormatVersion is a const, and that is the load-bearing line of this whole file. When somebody bumps the emitted format to v4, this check goes RED in the build instead of a document rotting silently for two days, which is exactly what happened between 2026-09-17 and 2026-09-19. additionalProperties=false does the same job for an ADDED field.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "actaId",
+    "notaryTimestamp",
+    "railTimestampOrNull",
+    "mandateSnapshot",
+    "event",
+    "railConfirmationOrNull",
+    "approvalOrNull",
+    "cumulativeDayTotalMinorIncludingThis",
+    "ledgerEffect",
+    "maxTimestampSkewSeconds",
+    "verdicts",
+    "previousHash",
+    "coreHash",
+    "hash",
+    "signatureAlgorithm",
+    "signatureBase64",
+    "notaryPublicKeyBase64",
+    "evidenceGrade",
+    "chainSeq",
+    "actaFormatVersion",
+    "approvalFirstUse",
+    "railTransactionFirstUse",
+    "actaSalt",
+    "evidenceSource",
+    "bodyErasedAt",
+    "clientActionRefOrNull"
+  ],
+  "properties": {
+    "actaId": {
+      "type": "string",
+      "pattern": "^acta-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "notaryTimestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "railTimestampOrNull": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "mandateSnapshot": {
+      "$ref": "https://fidez.dev/schemas/current/fidez-mandate-snapshot.schema.json"
+    },
+    "event": {
+      "$ref": "https://fidez.dev/schemas/current/fidez-action-event-core.schema.json"
+    },
+    "railConfirmationOrNull": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "https://fidez.dev/schemas/current/fidez-rail-confirmation.schema.json"
+        }
+      ]
+    },
+    "approvalOrNull": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "https://fidez.dev/schemas/current/fidez-human-approval.schema.json"
+        }
+      ]
+    },
+    "cumulativeDayTotalMinorIncludingThis": {
+      "type": "integer"
+    },
+    "ledgerEffect": {
+      "$ref": "https://fidez.dev/schemas/current/fidez-ledger-effect.schema.json"
+    },
+    "maxTimestampSkewSeconds": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "verdicts": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "https://fidez.dev/schemas/current/fidez-verdict.schema.json"
+      }
+    },
+    "previousHash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "coreHash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "signatureAlgorithm": {
+      "type": "string",
+      "enum": [
+        "ML-DSA-65"
+      ],
+      "$comment": "Deliberately closed. A signature algorithm change is a format event a holder of an old receipt must be told about, so adding a value here has to be a conscious edit, not a silent widening."
+    },
+    "signatureBase64": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9+/]+={0,2}$",
+      "minLength": 1
+    },
+    "notaryPublicKeyBase64": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9+/]+={0,2}$",
+      "minLength": 1
+    },
+    "evidenceGrade": {
+      "type": "string",
+      "enum": [
+        "DECLARED",
+        "ATTESTED"
+      ],
+      "$comment": "SIGNED is deliberately unreachable in this build (no rail connector exists yet), so it is NOT listed. Adding it is open decision 19."
+    },
+    "chainSeq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "actaFormatVersion": {
+      "const": "agent-notary-acta/v4"
+    },
+    "approvalFirstUse": {
+      "type": "boolean"
+    },
+    "railTransactionFirstUse": {
+      "type": "boolean"
+    },
+    "actaSalt": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "evidenceSource": {
+      "type": "string",
+      "enum": [
+        "CLIENT_SUPPLIED",
+        "NOTARY_FETCHED"
+      ]
+    },
+    "bodyErasedAt": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "clientActionRefOrNull": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "$comment": "The client own idempotency key, inside the signed facts. acta3.json line 104 emits demo-acta3, so the double-debit-on-retry defence has SHIPPED."
+    }
+  }
+}

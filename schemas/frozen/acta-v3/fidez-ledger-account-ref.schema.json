@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fidez.dev/schemas/frozen/acta-v3/fidez-ledger-account-ref.schema.json",
+  "title": "Fidez ledger account reference",
+  "description": "A structured double-entry account key. DERIVED FROM demo/output/acta3.json lines 36-45. The v3 bump split what used to be one composed scope:idRef:currency string into three named fields, so a principal id is no longer a substring of an account string.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "scope",
+    "idRef",
+    "currency"
+  ],
+  "properties": {
+    "scope": {
+      "type": "string",
+      "enum": [
+        "principal",
+        "counterparty"
+      ]
+    },
+    "idRef": {
+      "type": "string",
+      "minLength": 1
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    }
+  },
+  "$comment": "FROZEN 2026-09-22, never edited again. This is the schema set as it stood for acta format agent-notary-acta/v3. It exists so the stored HISTORICAL corpus (demo/output, the 2026-09-22 fixtures) still has something true to be validated against after the emitter moved to v4. Live output is validated against schemas/current, never against this. "
+}

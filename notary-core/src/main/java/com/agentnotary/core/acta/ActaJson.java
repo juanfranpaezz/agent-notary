@@ -1,5 +1,6 @@
 package com.agentnotary.core.acta;
 
+import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
@@ -17,7 +18,16 @@ public final class ActaJson {
         ObjectMapper mapper = new ObjectMapper();
         mapper.registerModule(new JavaTimeModule());
         mapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
-        mapper.disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+        // B17, 2026-09-22: a document carrying amountMinor TWICE (999999 first, 100 last) parsed to
+        // the LAST value, so the verifier re-hashed 100, everything matched and OVERALL=PASS, while a
+        // human reading the file top-down, and any first-wins parser, saw 999999. One file, two
+        // meanings, one valid signature. A duplicate key is now a parse REFUSAL, not a silent choice.
+        mapper.enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+        // B24, 2026-09-22: an attacker-authored top-level summary property rode inside an acta. Jackson
+        // DROPPED it, so no hash and no signature covered it, and the file still printed OVERALL=PASS:
+        // the verifier PASS was a statement about the fields it knew, never about the file it was
+        // handed, and nothing said so. An unknown property is now a parse REFUSAL.
+        mapper.enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
         mapper.enable(SerializationFeature.INDENT_OUTPUT);
         return mapper;
     }
@@ -30,9 +40,35 @@ public final class ActaJson {
         }
     }
 
+    /** Refusal token: the document carries the same key twice, so it says two different things. */
+    public static final String DUPLICATE_KEY_CODE = "ACTA_JSON_DUPLICATE_KEY";
+
+    /** Refusal token: the document carries a property this build acta shape does not define, so the
+     *  file contains bytes that no coreHash and no signature cover. */
+    public static final String UNKNOWN_FIELD_CODE = "ACTA_JSON_UNKNOWN_FIELD";
+
     public static ActaRecord fromJson(String json) {
         try {
             return MAPPER.readValue(json, ActaRecord.class);
+        } catch (com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException e) {
+            throw new IllegalArgumentException(UNKNOWN_FIELD_CODE + ": this acta carries the property "
+                    + e.getPropertyName() + ", which " + ActaCanonical.ACTA_FORMAT_VERSION + " does not "
+                    + "define. Nothing in the acta coreHash or its signature covers an undefined "
+                    + "property, so a reader that ignored it would be verifying a DIFFERENT document "
+                    + "from the one it was handed. If this acta came from a NEWER build it will declare "
+                    + "a newer actaFormatVersion and must be verified by that build verifier: this one "
+                    + "signs and verifies " + ActaCanonical.ACTA_FORMAT_VERSION + " only. Original parser "
+                    + "message: " + e.getOriginalMessage(), e);
+        } catch (com.fasterxml.jackson.core.JsonParseException e) {
+            String m = e.getOriginalMessage() == null ? "" : e.getOriginalMessage();
+            if (m.contains("Duplicate field")) {
+                throw new IllegalArgumentException(DUPLICATE_KEY_CODE + ": " + m + ". A JSON document that "
+                        + "carries one key twice says two different things depending on which parser reads "
+                        + "it (this one keeps the last occurrence; a first-wins parser and a human reading "
+                        + "top-down keep the first), so a single signature would appear to cover both "
+                        + "readings. The document is refused rather than resolved.", e);
+            }
+            throw new IllegalArgumentException("Could not parse acta JSON: " + e.getMessage(), e);
         } catch (Exception e) {
             throw new IllegalArgumentException("Could not parse acta JSON: " + e.getMessage(), e);
         }

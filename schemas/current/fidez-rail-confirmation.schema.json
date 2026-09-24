@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fidez.dev/schemas/current/fidez-rail-confirmation.schema.json",
+  "title": "Fidez rail confirmation",
+  "description": "The payment rail own confirmation of the action. PROVENANCE, stated rather than hidden: all three actas in demo/output emit railConfirmationOrNull = null, so the STORED corpus does not exercise this branch. Field names were taken from the Java record com.agentnotary.core.model.RailConfirmation and then CONFIRMED against a real acta emitted 2026-09-22 by the fidez-sdk replay client, which submits an action carrying one.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "railTransactionId",
+    "amountMinor",
+    "currency",
+    "counterpartyId"
+  ],
+  "properties": {
+    "railTransactionId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "amountMinor": {
+      "type": "integer"
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "counterpartyId": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

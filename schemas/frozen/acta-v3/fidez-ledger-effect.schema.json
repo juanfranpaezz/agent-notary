@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fidez.dev/schemas/frozen/acta-v3/fidez-ledger-effect.schema.json",
+  "title": "Fidez ledger effect",
+  "description": "The double-entry effect an acta witnesses. DERIVED FROM demo/output/acta1.json, acta2.json and acta3.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "debitAccountRef",
+    "creditAccountRef",
+    "debitPreBalanceMinor",
+    "debitPostBalanceMinor",
+    "creditPreBalanceMinor",
+    "creditPostBalanceMinor"
+  ],
+  "properties": {
+    "debitAccountRef": {
+      "$ref": "https://fidez.dev/schemas/frozen/acta-v3/fidez-ledger-account-ref.schema.json"
+    },
+    "creditAccountRef": {
+      "$ref": "https://fidez.dev/schemas/frozen/acta-v3/fidez-ledger-account-ref.schema.json"
+    },
+    "debitPreBalanceMinor": {
+      "type": "integer"
+    },
+    "debitPostBalanceMinor": {
+      "type": "integer"
+    },
+    "creditPreBalanceMinor": {
+      "type": "integer"
+    },
+    "creditPostBalanceMinor": {
+      "type": "integer"
+    }
+  },
+  "$comment": "FROZEN 2026-09-22, never edited again. This is the schema set as it stood for acta format agent-notary-acta/v3. It exists so the stored HISTORICAL corpus (demo/output, the 2026-09-22 fixtures) still has something true to be validated against after the emitter moved to v4. Live output is validated against schemas/current, never against this. "
+}

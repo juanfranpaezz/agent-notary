@@ -56,6 +56,16 @@ public record ActionEventRequest(
      */
     public record HumanApprovalRequest(String approvalId, String approverId, Instant approvedAt, Instant validUntil,
                                        String mandateId, int mandateVersion, String counterpartyId,
-                                       long amountMinor, String currency) {
+                                       long amountMinor, String currency, String approvalSignature) {
+
+        /** Legacy arity (no signature), kept so callers written before 2026-09-22 keep compiling. A
+         *  null signature FAILS {@code APPROVAL_SIGNATURE_MISSING} whenever the mandate requires an
+         *  approval at all. */
+        public HumanApprovalRequest(String approvalId, String approverId, Instant approvedAt,
+                                    Instant validUntil, String mandateId, int mandateVersion,
+                                    String counterpartyId, long amountMinor, String currency) {
+            this(approvalId, approverId, approvedAt, validUntil, mandateId, mandateVersion, counterpartyId,
+                    amountMinor, currency, null);
+        }
     }
 }

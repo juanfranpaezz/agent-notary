@@ -100,6 +100,13 @@ public final class ActaStore {
      *  principal a second time (SDK/MCP interface finding), while a DIFFERENT action under the same key
      *  is refused instead of silently dropped (finding N4, 2026-09-19). */
     private final Map<String, WitnessedAction> actaIdByClientActionRef = new ConcurrentHashMap<>();
+    /** The INGEST FINGERPRINT of every action witnessed WITHOUT a {@code clientActionRef} -> the acta
+     *  that witnessed it (finding A24, adversarial false-PASS measurement 2026-09-22). Idempotency used
+     *  to exist only if the client remembered to send the key; without it the identical action submitted
+     *  twice produced two actas and TWO DEBITS (measured: a balance going 999000000 -> 998000000), and
+     *  the second acta reported allPass=true. The retry every HTTP client performs on a timeout was
+     *  indistinguishable from a second payment. */
+    private final Map<String, String> actaIdByIngestFingerprint = new ConcurrentHashMap<>();
     private final AtomicLong chainSeq = new AtomicLong(0);
 
     /** What a {@code clientActionRef} key remembers: which acta witnessed it, WHAT action was
@@ -121,6 +128,28 @@ public final class ActaStore {
      * {@value #CLIENT_ACTION_REF_REUSED_HTTP_STATUS}, the same conflict status as a content clash.
      */
     public static final String CLIENT_ACTION_REF_EVIDENCE_DIFFERS = "CLIENT_ACTION_REF_EVIDENCE_DIFFERS";
+
+    /**
+     * Refusal code: a byte-identical action (same action fields AND same evidence) re-submitted with NO
+     * {@code clientActionRef}, so the notary cannot tell a timeout retry from a genuine second payment
+     * (finding A24, 2026-09-22).
+     *
+     * <p>Answered with the SAME HTTP {@value #CLIENT_ACTION_REF_REUSED_HTTP_STATUS} and the same refusal
+     * shape as {@link #CLIENT_ACTION_REF_REUSED} - named token, nothing posted to the ledger, no acta
+     * emitted - because it is the same conflict one level down, and a client should not have to learn a
+     * second convention for it. It is a DISTINCT TOKEN rather than a reuse of
+     * {@code CLIENT_ACTION_REF_REUSED} because there is no clientActionRef in this case and a refusal
+     * that names a field the request never carried would send the client looking for the wrong thing.
+     *
+     * <p>Why REFUSE rather than return the first acta, which is what a present-and-identical
+     * {@code clientActionRef} does: with a key the client has SAID the two submissions are one action,
+     * so returning the original is answering the question asked. With no key the two submissions are
+     * genuinely ambiguous - a retry and a real second payment of the same amount to the same
+     * counterparty at the same instant are the same bytes - and silently returning the first acta would
+     * refuse to witness a real second payment with no code and no error, which is the same class of
+     * defect as the double debit. The escape hatch is in the message: send a {@code clientActionRef}.
+     */
+    public static final String DUPLICATE_ACTION_NO_CLIENT_ACTION_REF = "DUPLICATE_ACTION_NO_CLIENT_ACTION_REF";
 
     /** Refusal code: a string field that is not well-formed UTF-16 (finding N3, 2026-09-19). */
     public static final String INGEST_FIELD_MALFORMED = "INGEST_FIELD_MALFORMED";
@@ -293,7 +322,8 @@ public final class ActaStore {
                 .append(ActaCanonical.encodeField(approval == null ? null : approval.counterpartyId()))
                 .append(ActaCanonical.encodeField(
                         approval == null ? null : Long.toString(approval.amountMinor())))
-                .append(ActaCanonical.encodeField(approval == null ? null : approval.currency()));
+                .append(ActaCanonical.encodeField(approval == null ? null : approval.currency()))
+                .append(ActaCanonical.encodeField(approval == null ? null : approval.approvalSignature()));
         return fingerprint.toString();
     }
 
@@ -413,6 +443,29 @@ public final class ActaStore {
             }
         }
 
+        // A24, 2026-09-22: no clientActionRef, so fall back to a fingerprint of the submission itself.
+        // Same two components the keyed path already uses, so there is one definition of "the same
+        // action" in this class and not two.
+        String ingestFingerprint = clientActionRef != null ? null
+                : actionFingerprint(request) + evidenceFingerprint(request);
+        if (ingestFingerprint != null) {
+            String alreadyWitnessedBy = actaIdByIngestFingerprint.get(ingestFingerprint);
+            if (alreadyWitnessedBy != null) {
+                throw new IngestRefusedException(DUPLICATE_ACTION_NO_CLIENT_ACTION_REF,
+                        DUPLICATE_ACTION_NO_CLIENT_ACTION_REF + ": this exact action, with this exact "
+                                + "evidence, was already witnessed as acta " + alreadyWitnessedBy
+                                + ", and this submission carries no clientActionRef, so the notary cannot "
+                                + "tell a retry after a timeout from a genuine second payment. Accepting "
+                                + "it would debit the principal twice for what may be one action. If this "
+                                + "IS a retry, nothing further is needed - acta " + alreadyWitnessedBy
+                                + " is the receipt. If it is genuinely a SECOND payment, re-submit it "
+                                + "with a distinct clientActionRef, which is what makes the two "
+                                + "distinguishable. Nothing was posted to the ledger and no acta was "
+                                + "emitted.",
+                        CLIENT_ACTION_REF_REUSED_HTTP_STATUS);
+            }
+        }
+
         // receivedAt: the notary's OWN clock, captured ONCE and used as the embedded notaryTimestamp, as
         // the authoritative input to the per-day cadence bucket, as the TIMESTAMP_SKEW reference, and
         // (since 2026-09-17, MR-3) as the instant the mandate validity window is evaluated at -- never
@@ -432,7 +485,7 @@ public final class ActaStore {
                         request.humanApproval().approvedAt(), request.humanApproval().validUntil(),
                         request.humanApproval().mandateId(), request.humanApproval().mandateVersion(),
                         request.humanApproval().counterpartyId(), request.humanApproval().amountMinor(),
-                        request.humanApproval().currency());
+                        request.humanApproval().currency(), request.humanApproval().approvalSignature());
 
         String actaId = "acta-" + UUID.randomUUID();
 
@@ -521,6 +574,12 @@ public final class ActaStore {
         if (clientActionRefKey != null) {
             actaIdByClientActionRef.putIfAbsent(clientActionRefKey,
                     new WitnessedAction(actaId, actionFingerprint, evidenceFingerprint));
+        }
+        // A24: registered whether or not this acta passed, for the same reason the approval and rail ids
+        // are - an action that has been witnessed has been witnessed, and a failed first attempt must
+        // not leave the fingerprint free for a silent second debit.
+        if (ingestFingerprint != null) {
+            actaIdByIngestFingerprint.putIfAbsent(ingestFingerprint, actaId);
         }
 
         actas.add(acta);

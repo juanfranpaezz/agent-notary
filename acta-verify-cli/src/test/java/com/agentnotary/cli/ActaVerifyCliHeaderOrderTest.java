@@ -63,8 +63,8 @@ class ActaVerifyCliHeaderOrderTest {
 
     private static ActaRecord attestedActa(KeyPair keyPair) {
         BcMlDsaSigner signer = new BcMlDsaSigner(keyPair);
-        MandateSnapshot mandate = new MandateSnapshot("mandate-demo", 1, 10_000L, 25_000L, Set.of("USD"),
-                Set.of(), Set.of(), null, Instant.parse("2026-01-01T00:00:00Z"),
+        MandateSnapshot mandate = new MandateSnapshot("mandate-demo", 1, "acme", 10_000L, 25_000L, Set.of("USD"),
+                Set.of(), Set.of(), null, Set.of(), Instant.parse("2026-01-01T00:00:00Z"),
                 Instant.parse("2027-01-01T00:00:00Z"));
         ActionEventCore event = new ActionEventCore("pay", "vendor-a", 4_000L, "USD", "rail-ref",
                 "intent-hash", NOW);

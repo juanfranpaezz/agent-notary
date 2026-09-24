@@ -34,7 +34,7 @@ class ApprovalNotaryClockTest {
     }
 
     private static HumanApproval approvalAt(Instant approvedAt) {
-        return new HumanApproval("apr-1", "cfo-jane", approvedAt, null, "mandate-test", 1, "vendor-a",
+        return com.agentnotary.core.TestFixtures.signedApproval("apr-1", "cfo-jane", approvedAt, null, "mandate-test", 1, "vendor-a",
                 50_000L, "USD");
     }
 
