@@ -13,7 +13,7 @@ import org.springframework.http.ResponseEntity;
  */
 class IngestRefusalHttpStatusTest {
 
-    private static final IngestController CONTROLLER = new IngestController(null);
+    private static final IngestController CONTROLLER = new IngestController(null, null);
 
     @Test
     void aReusedClientActionRef_isAnswered409() {

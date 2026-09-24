@@ -1,5 +1,7 @@
 package com.agentnotary.app.ingest;
 
+import com.agentnotary.app.auth.ApiKeyRegistry;
+import com.agentnotary.app.auth.SyntheticTestApiKeys;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -55,6 +57,11 @@ class ClientActionRefConflictOverHttpTest {
     @Autowired
     private TestRestTemplate rest;
 
+    // ADDED 2026-09-24 (FIX 1, ingest authentication): every POST now carries the synthetic key bound to
+    // the principal it acts for. Nothing else in this test changed.
+    @Autowired
+    private ApiKeyRegistry apiKeys;
+
     private static final String MANDATE_BODY = """
             {"principalId":"http-corp","agentId":"agent-007",
              "validFrom":"2026-01-01T00:00:00Z","validUntil":"2027-01-01T00:00:00Z",
@@ -65,6 +72,7 @@ class ClientActionRefConflictOverHttpTest {
     private ResponseEntity<String> post(String path, String json) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(SyntheticTestApiKeys.keyFor(apiKeys, "http-corp"));
         return rest.exchange("http://localhost:" + port + path, HttpMethod.POST,
                 new HttpEntity<>(json, headers), String.class);
     }

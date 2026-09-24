@@ -1,0 +1,119 @@
+package com.agentnotary.app.ingest;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.agentnotary.app.acta.ActaStore;
+import com.agentnotary.app.auth.ApiKeyRegistry;
+import com.agentnotary.app.auth.SyntheticTestApiKeys;
+import com.agentnotary.app.keys.NotaryKeyManager;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+
+/**
+ * Round 2 of 2026-09-24, gate AMEND-84 finding 3d / action A3: an action naming a mandate id that does not
+ * exist used to be witnessed (201) and to RESERVE its clientActionRef under that id. Mandate ids are
+ * sequential, so principal B's key could pre-claim a ref on principal A's NEXT mandate and A's own later
+ * action with that ref was refused 409. Now: 404 MANDATE_NOT_FOUND, no acta, no reservation.
+ * Reproduces the exact sequence the gate ran. RED at the round-1 tree (201, then 409).
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "agent-notary.test-context=unknown-mandate-action")
+class UnknownMandateActionHttpTest {
+
+    private static final String A = "unknown-mandate-corp-a";
+    private static final String B = "unknown-mandate-corp-b";
+    private static final Pattern MANDATE_ID = Pattern.compile("\"mandateId\":\"mandate-(\\d+)\"");
+
+    @TempDir
+    static Path keyDir;
+
+    @BeforeAll
+    static void configureKeyDir() {
+        System.setProperty(NotaryKeyManager.ENV_VAR, keyDir.toString());
+    }
+
+    @LocalServerPort
+    private int port;
+
+    @Autowired
+    private ApiKeyRegistry apiKeys;
+
+    @Autowired
+    private ActaStore actaStore;
+
+    private final HttpClient http = HttpClient.newHttpClient();
+
+    private HttpResponse<String> post(String path, String json, String principal) throws Exception {
+        return http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                        .header("Content-Type", "application/json")
+                        .header("Authorization", "Bearer " + SyntheticTestApiKeys.keyFor(apiKeys, principal))
+                        .POST(HttpRequest.BodyPublishers.ofString(json)).build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static String mandate(String principal) {
+        return "{\"principalId\":\"" + principal + "\",\"agentId\":\"agent-unknown\","
+                + "\"validFrom\":\"2026-01-01T00:00:00Z\",\"validUntil\":\"2027-01-01T00:00:00Z\","
+                + "\"perTransactionMaxMinor\":1000000,\"perDayMaxMinor\":10000000,"
+                + "\"allowedCurrencies\":[\"USD\"],\"counterpartyAllowList\":[],\"counterpartyDenyList\":[],"
+                + "\"approvalRequiredThresholdMinor\":null,\"openingBalanceMinor\":100000000}";
+    }
+
+    private static String action(String mandateId, String clientActionRef) {
+        return "{\"mandateId\":\"" + mandateId + "\",\"mandateVersion\":1,\"actionType\":\"pay\","
+                + "\"counterpartyId\":\"vendor-unknown\",\"amountMinor\":4000,\"currency\":\"USD\","
+                + "\"railReference\":\"rail-" + clientActionRef + "\",\"agentIntentHash\":\"intent-" + clientActionRef
+                + "\",\"occurredAt\":\"" + Instant.now() + "\",\"clientActionRef\":\"" + clientActionRef + "\"}";
+    }
+
+    private long register(String principal) throws Exception {
+        HttpResponse<String> r = post("/api/mandates", mandate(principal), principal);
+        assertEquals(201, r.statusCode(), r.body());
+        Matcher m = MANDATE_ID.matcher(r.body());
+        assertTrue(m.find(), r.body());
+        return Long.parseLong(m.group(1));
+    }
+
+    @Test
+    void anotherPrincipalCannotPreClaimARefOnTheNextMandateId() throws Exception {
+        long current = register(A);
+        String next = "mandate-" + (current + 1);
+        String ref = "preclaim-" + UUID.randomUUID();
+        int actasBefore = actaStore.all().size();
+
+        HttpResponse<String> preClaim = post("/api/actions", action(next, ref), B);
+        assertEquals(404, preClaim.statusCode(), "an action on a mandate id that does not exist must be refused: "
+                + preClaim.body());
+        assertTrue(preClaim.body().contains("\"code\":\"MANDATE_NOT_FOUND\""), preClaim.body());
+        assertEquals(actasBefore, actaStore.all().size(), "a refused action must produce no acta");
+
+        assertEquals(current + 1, register(A), "A must receive the id B tried to pre-claim");
+        HttpResponse<String> own = post("/api/actions", action(next, ref), A);
+        assertEquals(201, own.statusCode(), "A's own action with the ref B tried must be witnessed, not 409: "
+                + own.body());
+        assertEquals(actasBefore + 1, actaStore.all().size());
+    }
+
+    @Test
+    void aMadeUpMandateIdIsRefusedEvenWithAValidKey() throws Exception {
+        int actasBefore = actaStore.all().size();
+        HttpResponse<String> r = post("/api/actions", action("mandate-424242", "made-up-" + UUID.randomUUID()), A);
+        assertEquals(404, r.statusCode(), r.body());
+        assertTrue(r.body().contains("\"code\":\"MANDATE_NOT_FOUND\""), r.body());
+        assertEquals(actasBefore, actaStore.all().size());
+    }
+}

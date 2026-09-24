@@ -5,15 +5,13 @@ spring:
 server:
   port: 8089
   # LOOPBACK ONLY (PRIVACY-DESIGN-v0 change C1 / ACTION A8, 2026-09-17; finding P-4).
-  # NO ENDPOINT OF THIS SERVICE HAS ANY AUTHENTICATION. There is no spring-boot-starter-security on the
-  # classpath and no filter chain. GET /api/actas returns EVERY acta of every principal; GET
-  # /api/actas/audit-chain returns the whole chain audit; GET /api/mandates/{id} returns the full mandate
-  # including principalId, agentId and openingBalanceMinor. Spring Boot's default binding is 0.0.0.0, so
-  # until this line existed, one unauthenticated request from anywhere on the same network - a cafe wifi,
-  # a client's office LAN during a demo - dumped everything. Beta 2 is local-only by decision, so the
-  # correct control for this window is one line of config plus a test, not an auth stack.
-  # DO NOT change this to 0.0.0.0 to "make the demo reachable". Exposing this build on a network is a
-  # data-protection incident, not a configuration choice.
+  # Since 2026-09-24 every endpoint except GET /api/notary/public-key requires a per-principal API key
+  # (env FIDEZ_API_KEYS or a keys file, see README "API keys") and reads return only the key's own
+  # principal's data. The service still has NO TLS, so keys and data cross the wire in clear text: loopback
+  # stays the default. Before 2026-09-17 the default binding was Spring Boot's 0.0.0.0 and, before
+  # 2026-09-24, no endpoint had any authentication at all.
+  # DO NOT change this to 0.0.0.0 to "make the demo reachable". Exposing this build on a network without a
+  # TLS-terminating proxy is a data-protection incident, not a configuration choice.
   address: 127.0.0.1
 
 agent-notary:
@@ -26,3 +24,11 @@ agent-notary:
 logging:
   level:
     com.agentnotary: INFO
+    # PINNED, whatever the root level (gate AMEND-84 finding 2g, 2026-09-24): at DEBUG/TRACE these Tomcat
+    # loggers dump the RAW request, including the header 'Authorization: Bearer <API key>'. They stay at
+    # INFO even when someone runs the notary with --logging.level.root=DEBUG or TRACE. Guarded by
+    # RawRequestLogDoesNotLeakApiKeyTest (child JVM at root TRACE, whole log searched for the key).
+    # Never run the notary with one of THESE loggers lowered below INFO.
+    org.apache.coyote: INFO
+    org.apache.tomcat.util.net: INFO
+    org.apache.tomcat.util.http: INFO

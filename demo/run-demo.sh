@@ -60,6 +60,15 @@ mkdir -p "$OUTPUT_DIR"
 KEY_DIR="$(mktemp -d)"
 export AGENT_NOTARY_KEY_DIR="$KEY_DIR"
 
+# Since 2026-09-24 the notary refuses to start without an API key and answers 401 to any request without
+# one. The demo generates a RANDOM key for its one principal on every run (there is no fixed key in this
+# repo), hands it to the notary through the environment, and sends it on its own requests as a header read
+# from stdin (curl -H @-), so it never appears on a command line. It is never printed.
+DEMO_API_KEY="$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')"
+export FIDEZ_API_KEYS="acme-corp=$DEMO_API_KEY"
+echo "clave de demo generada, no reutilizar"
+auth_header() { printf 'Authorization: Bearer %s\n' "$DEMO_API_KEY"; }
+
 APP_LOG="$OUTPUT_DIR/notary-app.log"
 echo "Starting the notary service on port $PORT (log: $APP_LOG, keys: $KEY_DIR)..."
 "$JAVA_BIN" -jar "$APP_JAR" --server.port="$PORT" > "$APP_LOG" 2>&1 &
@@ -107,7 +116,7 @@ MANDATE_REQUEST=$(jq -n '{
   approvalRequiredThresholdMinor: null,
   openingBalanceMinor: 100000
 }')
-MANDATE_RESPONSE=$(curl -s -X POST "$BASE_URL/api/mandates" -H "Content-Type: application/json" -d "$MANDATE_REQUEST")
+MANDATE_RESPONSE=$(auth_header | curl -s -X POST "$BASE_URL/api/mandates" -H @- -H "Content-Type: application/json" -d "$MANDATE_REQUEST")
 echo "$MANDATE_RESPONSE" > "$OUTPUT_DIR/mandate.json"
 MANDATE_ID=$(echo "$MANDATE_RESPONSE" | jq -r '.mandateId')
 MANDATE_VERSION=$(echo "$MANDATE_RESPONSE" | jq -r '.version')
@@ -128,7 +137,7 @@ submit_action() {
       railReference: "rail-ref-demo",
       agentIntentHash: "intent-hash-demo"
     }')
-  response=$(curl -s -X POST "$BASE_URL/api/actions" -H "Content-Type: application/json" -d "$request")
+  response=$(auth_header | curl -s -X POST "$BASE_URL/api/actions" -H @- -H "Content-Type: application/json" -d "$request")
   echo "$response" > "$OUTPUT_DIR/$label.json"
   acta_id=$(echo "$response" | jq -r '.actaId')
   # NOTE: this progress line goes to STDERR on purpose -- this function's STDOUT is captured by the

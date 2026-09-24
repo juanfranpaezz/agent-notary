@@ -88,6 +88,17 @@ $KeyDir = Join-Path ([System.IO.Path]::GetTempPath()) ("agent-notary-demo-" + [S
 New-Item -ItemType Directory -Path $KeyDir | Out-Null
 $env:AGENT_NOTARY_KEY_DIR = $KeyDir
 
+# Since 2026-09-24 the notary refuses to start without an API key and answers 401 to any request without
+# one. The demo generates a RANDOM key for its one principal on every run (there is no fixed key in this
+# repo), hands it to the notary through the environment, and sends it on its own requests as a header. It
+# is never printed and never on a command line.
+$demoKeyBytes = New-Object byte[] 32
+[System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($demoKeyBytes)
+$DemoApiKey = [Convert]::ToBase64String($demoKeyBytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+$env:FIDEZ_API_KEYS = "acme-corp=$DemoApiKey"
+$AuthHeaders = @{ Authorization = "Bearer $DemoApiKey" }
+Write-Host 'clave de demo generada, no reutilizar'
+
 $AppLog = Join-Path $OutputDir 'notary-app.log'
 Write-Host "Starting the notary service on port $Port (log: $AppLog, keys: $KeyDir)..."
 $app = Start-Process -FilePath $JavaBin `
@@ -138,7 +149,7 @@ try {
         openingBalanceMinor            = 100000
     } | ConvertTo-Json -Depth 5
 
-    $mandate = Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/mandates" `
+    $mandate = Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/mandates" -Headers $AuthHeaders `
         -ContentType 'application/json' -Body $mandateRequest
     Write-Utf8NoBom -Path (Join-Path $OutputDir 'mandate.json') -Content ($mandate | ConvertTo-Json -Depth 10)
     Write-Host "Mandate registered: $($mandate.mandateId) v$($mandate.version)"
@@ -161,7 +172,7 @@ try {
             clientActionRef = "demo-$Label"
         } | ConvertTo-Json -Depth 5
 
-        $acta = Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/actions" `
+        $acta = Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/actions" -Headers $AuthHeaders `
             -ContentType 'application/json' -Body $body
         $path = Join-Path $OutputDir "$Label.json"
         Write-Utf8NoBom -Path $path -Content ($acta | ConvertTo-Json -Depth 20)

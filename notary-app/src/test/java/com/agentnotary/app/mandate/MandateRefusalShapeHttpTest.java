@@ -1,5 +1,7 @@
 package com.agentnotary.app.mandate;
 
+import com.agentnotary.app.auth.ApiKeyRegistry;
+import com.agentnotary.app.auth.SyntheticTestApiKeys;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -52,6 +54,11 @@ class MandateRefusalShapeHttpTest {
     @Autowired
     private TestRestTemplate rest;
 
+    // ADDED 2026-09-24 (FIX 1, ingest authentication): every POST now carries the synthetic key bound to
+    // the principal it acts for. Nothing else in this test changed.
+    @Autowired
+    private ApiKeyRegistry apiKeys;
+
     /** The six ASCII characters {@code \}{@code uD800}: a JSON escape for a LONE HIGH SURROGATE, which
      *  the server's JSON decoder turns into an unpaired UTF-16 code unit. Sent as an escape on purpose -
      *  a raw surrogate char would be replaced by '?' on the way out and the test would prove nothing. */
@@ -67,6 +74,7 @@ class MandateRefusalShapeHttpTest {
     private ResponseEntity<String> postMandate(String json) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(SyntheticTestApiKeys.keyFor(apiKeys, "acme-corp"));
         return rest.exchange("http://localhost:" + port + "/api/mandates", HttpMethod.POST,
                 new HttpEntity<>(json, headers), String.class);
     }

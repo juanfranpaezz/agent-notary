@@ -1,4 +1,4 @@
-# Agent Notary — Phase 0, acta format `agent-notary-acta/v3`
+# Agent Notary — Phase 0, acta format `agent-notary-acta/v4`
 
 Agent Notary is a **SaaS for AI agents**, not an "AI SaaS". It is a deterministic, no-model witness
 and verifier for money-moving actions an AI agent takes on behalf of a human or a company. Every
@@ -171,6 +171,7 @@ To run the service by hand instead of through the demo script:
 
 ```
 export AGENT_NOTARY_KEY_DIR=/some/path/outside/this/repo
+export FIDEZ_API_KEYS_FILE=/some/path/outside/this/repo/api-keys   # one 'principalId=key' line per principal
 java -jar notary-app/target/notary-app-0.1.0-beta1.jar
 ```
 
@@ -178,9 +179,30 @@ The service refuses to start if `AGENT_NOTARY_KEY_DIR` is not set (fail-closed �
 default key). On first start it generates a new ML-DSA-65 key pair into that directory
 (`notary-private.key`, `notary-public.pem`); on later starts it loads the existing one.
 
-REST surface: `POST /api/mandates`, `POST /api/mandates/{id}/amend`, `GET /api/mandates/{id}`,
-`GET /api/mandates/{id}/versions[/{n}]`, `POST /api/actions`, `GET /api/actas/{id}`, `GET /api/actas`,
-`GET /api/actas/audit-chain`, `GET /api/notary/public-key`.
+### API keys (the client-key model, since 2026-09-24)
+
+- **One key per principal.** The notary loads its keys at startup ONLY from the environment variable
+  `FIDEZ_API_KEYS` (`principalId=key,principalId=key`) or from a keys file named by `FIDEZ_API_KEYS_FILE`
+  (or the property `agent-notary.auth.keys-file`), one `principalId=key` line per principal, `#` for comments.
+  A key passed as a command-line or `-D` property is REFUSED at startup. With no key configured the service
+  refuses to start; there is no profile or flag that opens it. Keys are held only as SHA-256 digests and
+  compared in constant time.
+- **The client sends its key on every request** as `Authorization: Bearer <key>`. The SDK (`FidezClient`)
+  takes it from its constructor or from the environment variable `FIDEZ_API_KEY`, never from argv; with no
+  key it fails before sending anything.
+- **What the key allows.** Writes act only for the key's own principal (another principal's mandate: `403`;
+  a mandate id that does not exist: `404`, nothing witnessed). Reads return only the key's own principal's
+  actas and mandates; another principal's acta or mandate answers exactly like an id that does not exist
+  (`404`), and `GET /api/actas` lists only the caller's actas. No key or a wrong key: `401`, same body.
+- **Open without a key: only `GET /api/notary/public-key`**, which is what verifying an acta you already hold
+  needs (verification itself is the offline CLI). There is no health endpoint in this build.
+- The demo scripts generate a fresh random key per run and print "clave de demo generada, no reutilizar";
+  there is no fixed key anywhere in this repository.
+
+REST surface (all behind the caller's API key except the last): `POST /api/mandates`,
+`POST /api/mandates/{id}/amend`, `GET /api/mandates/{id}`, `GET /api/mandates/{id}/versions[/{n}]`,
+`POST /api/actions`, `GET /api/actas/{id}`, `GET /api/actas`, `GET /api/actas/audit-chain` (whole-chain
+verdict, per-link list cut to the caller's actas); open: `GET /api/notary/public-key`.
 
 ## Evidence-grade labels
 
@@ -212,6 +234,37 @@ stronger is a rail adapter that fetches the confirmation independently; that is 
   confirmation, and the notary checked that signature). **Beta-1 never emits this grade** — there is no
   rail-signature verification yet. Phase 1 (`DEV-PLAN-v0.md`) adds it per-rail as each integration's
   signed-confirmation capability is confirmed.
+
+### The grade is re-derived offline, not taken on our word (2026-09-22)
+
+Until this date `ActaOfflineVerifier` re-derived all six invariants from the acta but **never re-derived
+`evidenceGrade`**. The grade was protected against TAMPERING — it is inside the signed canonical facts,
+so editing it on a stored file fails as `CORE_HASH_MISMATCH` — but it was not protected against the
+notary having sealed the WRONG grade in the first place. The single most load-bearing value on the
+receipt was the one value a third party had to take on our word, which is exactly the trust this product
+sells the absence of.
+
+It is now re-derived. Every input the grading rule needs is carried in the acta and covered by the
+signature: the rail confirmation's four fields, the action event, the notary's `railTransactionFirstUse`
+observation and `railTimestampOrNull` are all inside `ActaCanonical.canonicalFacts`. So the answer to
+"can a third party re-derive the grade with no help from us" is **yes, for both grades this build can
+emit** (`DECLARED`, `ATTESTED`). A disagreement is a FIRST-CLASS failure with its own token,
+`EVIDENCE_GRADE_MISMATCH`: its own `EVIDENCE_GRADE` line in the CLI output, `OVERALL: FAIL`, exit code 1.
+A silent mismatch would be worse than not checking at all.
+
+The rule is **deliberately written out a second time** inside `ActaOfflineVerifier` instead of being
+shared with `ActaBuilder`. A single helper called by both would make the check inert against the failure
+it exists for: a regression inside that helper moves the sealed grade and the re-derived grade together,
+they agree, and both are wrong.
+
+**What this still does NOT prove, stated next to the PASS.** It proves only that the grade follows the
+rail evidence the acta CARRIES, under the rule above. It is not a check that the rail evidence is
+genuine: with `evidenceSource = CLIENT_SUPPLIED`, `ATTESTED` means the client's two statements agree,
+never that the rail told us (same limit as above). `SIGNED` is not re-derivable at all — nothing in the
+acta carries a rail signature — so an acta declaring it fails the check rather than being accepted. Two
+notary observations, `railTransactionFirstUse` and `approvalFirstUse`, and the aggregate
+`cumulativeDayTotalMinorIncludingThis`, remain unverifiable from a single acta and are still taken on
+the notary's word; `ChainAuditor` is what checks them server-side across the whole log.
 
 ## ML-DSA is real, not a placeholder
 
@@ -264,12 +317,14 @@ including through the packaged `acta-verify.jar`.
   **Neither exists in this build.** The `Mandate` record has no signature field at all (its full field
   list is: mandateId, version, previousVersion, principalId, agentId, validFrom, validUntil,
   perTransactionMaxMinor, perDayMaxMinor, allowedCurrencies, counterpartyAllowList, counterpartyDenyList,
-  approvalRequiredThresholdMinor, openingBalanceMinor, createdAt). Anyone who can reach
-  `POST /api/mandates` can register any mandate in any principal's name, and nothing later in the chain
-  can tell an authorised mandate from a fabricated one — every acta's guarantee is therefore conditional
-  on the mandate having been registered by someone you trust. There is no auth on the endpoint either
-  (see "No auth, no UI" below). Closing this needs a principal key and a registration countersignature;
-  it is Phase 1/2 work and is NOT in beta-1.
+  approvalRequiredThresholdMinor, approverAllowList, openingBalanceMinor, createdAt). Since 2026-09-24
+  `POST /api/mandates` needs the principal's own API key, so a caller registers mandates only for the
+  principal its key is bound to; but an API key authenticates a CALLER, it does not sign a mandate, and
+  whoever holds the principal's key (its agent included: there is one key tier per principal) can register
+  any mandate for that principal. Nothing later in the chain can tell an authorised mandate from one
+  registered with a leaked key — every acta's guarantee is therefore conditional on the key having been
+  held only by someone you trust. Closing this needs a principal signing key and a registration
+  countersignature; it is Phase 1/2 work and is NOT in beta-1.
 - **Approval checking is presence + identity + binding + single-use + window, not a cryptographic
   signature.** `APPROVAL_VALID` checks that a human approval exists, carries a non-blank `approvalId` and
   a non-blank `approverId`, is bound to THIS action (mandate id/version, counterparty, amount, currency —
@@ -347,17 +402,29 @@ including through the packaged `acta-verify.jar`.
 - **Conservation is checked per RECORD, never per PERIOD.** `LedgerBook` exposes `allPostings()` but
   nothing ever sums the book, so spec clause 4.1's "per period" conservation is not implemented.
 - **Timestamp monotonicity across the chain is never checked.**
-- **No auth, no UI** — by design, this is a beta-1 backend only. Combined with the unauthenticated
-  mandates above, this means beta-1 assumes a trusted network perimeter.
+- **No UI, no TLS** — by design, this is a beta-1 backend only. Combined with the unsigned mandates
+  above, beta-1 still assumes a trusted network perimeter.
 
-- **NO ENDPOINT OF THIS SERVICE HAS ANY AUTHENTICATION, and the service binds to 127.0.0.1 for that
-  reason.** There is no `spring-boot-starter-security` on the classpath, no filter chain, and no API key:
-  `GET /api/actas` returns EVERY acta of every principal, `GET /api/actas/audit-chain` returns the whole
-  chain audit, and `GET /api/mandates/{id}` returns the full mandate including `principalId`, `agentId`
-  and `openingBalanceMinor`. Spring Boot's default binding is `0.0.0.0`; since 2026-09-17
-  `application.yml` sets `server.address: 127.0.0.1` and a test asserts it on the packaged resource.
-  **Do not change that line to make a demo reachable over a network.** Exposing this build on any network
-  hands everything to everyone on it. An auth stack is Phase 1.
+- **API keys, not a full auth stack (since 2026-09-24), and the service still binds to 127.0.0.1.** Every
+  endpoint except `GET /api/notary/public-key` requires a per-principal API key (see "API keys" above) and
+  returns only that principal's data. What this does NOT give you: no TLS (a key and the data cross the wire
+  in clear text, so `application.yml` keeps `server.address: 127.0.0.1` and a test asserts it on the packaged
+  resource; **do not change that line to make a demo reachable over a network** without a TLS-terminating
+  proxy in front); one key tier per principal (the principal-versus-agent split of the SDK interface design
+  is not built, so an agent holding its principal's key can also register and amend mandates); keys are
+  loaded at startup only (rotation = restart); no rate limiting; a write on another principal's EXISTING
+  mandate answers `403` while a mandate id that does not exist answers `404`, so writes (not reads) still tell
+  a key holder whether a mandate id exists (ids are sequential, so this reveals only that the id was issued);
+  an acta witnessed for a mandate VERSION that does not exist carries the `UNKNOWN` placeholder and, after
+  the `POST` that returned it, can be read by no key. The Tomcat raw-request loggers are pinned to INFO in
+  `application.yml` because at DEBUG/TRACE they print the `Authorization` header; never lower them.
+- **The personal-data guard is a SHAPE check and is evadable (disclosed 2026-09-24, not widened).** Both the
+  ingest field guard and the mandate-list guard (allow, deny and approver lists) refuse only an e-mail, an
+  IBAN (mod-97) and a card number (Luhn) in their plain written forms. The same values written with dots,
+  a non-breaking space, a zero-width character, full-width characters, or an e-mail written with "(at)"
+  instead of "@" pass BOTH guards equally. Widening the guard (and adding CBU/CVU, alias and wallet shapes)
+  is an open owner decision (A9); until then, the guard stops accidents, not someone determined to put
+  personal data into an identifier.
 - **Identifier normalisation is pinned, and it deliberately does NOT fold homoglyphs (changed
   2026-09-17).** Identifiers are compared after NFKC, stripping every Unicode whitespace and format
   character, then case-folding. Until this build `String.trim()` stripped only characters `<= U+0020`, so
@@ -455,7 +522,7 @@ Added by the 2026-09-17 20:25 beta-2 pass, each one a permanent guard for an ope
 | test class | guards |
 |---|---|
 | `ActaCanonicalCollisionTest` | O1/O2 - the canonicalization collision (N9, N10), the verdict digest (A2), and that every verdict code is value-free (A3) |
-| `ActaFormatVersionV3Test` | v1 AND v2 actas refused BY NAME, v3 accepted |
+| `ActaFormatVersionV3Test` | v1, v2 AND v3 actas refused BY NAME, v4 accepted (class name is stale: it predates the v4 bump of 2026-09-22) |
 | `ActaV3PrivacyFieldsTest` | `actaSalt`, whole-second timestamps, named ledger identities, `bodyErasedAt`, `evidenceSource` - each present AND inside the signature |
 | `InvariantVerifierUnicodeIdentityTest` | O3 - the invisible-character deny-list bypass, and what the normal form deliberately does NOT fold |
 | `ApprovalNotaryClockTest` | O4 - an approval dated in the future of the notary clock |

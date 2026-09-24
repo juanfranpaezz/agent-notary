@@ -1,5 +1,6 @@
 package com.agentnotary.app.mandate;
 
+import com.agentnotary.app.auth.ApiKeyAuthFilter;
 import com.agentnotary.app.ingest.IngestController;
 import com.agentnotary.app.ingest.IngestRefusedException;
 import com.agentnotary.core.mandate.MandateRegistry;
@@ -12,6 +13,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
@@ -39,9 +41,25 @@ public class MandateController {
         this.registry = registry;
     }
 
+    /**
+     * {@code POST /api/mandates} (FIX 1 of 2026-09-24). The request arrives only through
+     * {@code ApiKeyAuthFilter}, which has already refused (401) a missing or unknown key. Order: input
+     * refusals (400) first, so a malformed or personal-data field is named the same way for every caller;
+     * then the key-to-principal binding (403); then registration.
+     */
     @PostMapping("/api/mandates")
     @ResponseStatus(HttpStatus.CREATED)
-    public Mandate register(@RequestBody MandateRequest request) {
+    public Mandate registerAuthenticated(@RequestBody MandateRequest request,
+                                         @RequestAttribute(ApiKeyAuthFilter.AUTHENTICATED_PRINCIPAL) String principal) {
+        refuseIfAnyStringIsMalformed(request);
+        refuseIfPrincipalLooksLikePersonalData(request);
+        ApiKeyAuthFilter.requireBound(principal, request.principalId());
+        return register(request);
+    }
+
+    /** In-process registration with every input refusal and NO key binding. Not mapped to HTTP since
+     *  2026-09-24 (the mapped method above is); kept for the in-process tests that exercise the refusals. */
+    public Mandate register(MandateRequest request) {
         refuseIfAnyStringIsMalformed(request);
         refuseIfPrincipalLooksLikePersonalData(request);
         return registry.register(request);
@@ -55,7 +73,19 @@ public class MandateController {
      *         versions valid at once.
      */
     @PostMapping("/api/mandates/{mandateId}/amend")
-    public Mandate amend(@PathVariable String mandateId, @RequestBody MandateRequest request) {
+    public Mandate amendAuthenticated(@PathVariable String mandateId, @RequestBody MandateRequest request,
+                                      @RequestAttribute(ApiKeyAuthFilter.AUTHENTICATED_PRINCIPAL) String principal) {
+        refuseIfAnyStringIsMalformed(request);
+        refuseIfPrincipalLooksLikePersonalData(request);
+        // Both the principal the new version names AND the principal of the mandate being amended must be
+        // the key's: before 2026-09-24 any caller could amend any mandate and even hand it to another principal.
+        ApiKeyAuthFilter.requireBound(principal, request.principalId());
+        registry.latest(mandateId).ifPresent(existing -> ApiKeyAuthFilter.requireBound(principal, existing.principalId()));
+        return amend(mandateId, request);
+    }
+
+    /** In-process amendment with every input refusal and NO key binding; not mapped to HTTP since 2026-09-24. */
+    public Mandate amend(String mandateId, MandateRequest request) {
         refuseIfAnyStringIsMalformed(request);
         refuseIfPrincipalLooksLikePersonalData(request);
         try {
@@ -110,6 +140,36 @@ public class MandateController {
             throw new IngestRefusedException(
                     com.agentnotary.app.ingest.IdentifierPrivacyGuard.REFUSAL_CODE, reason);
         }
+        refuseAnyListEntryThatLooksLikePersonalData("counterpartyAllowList", request.counterpartyAllowList());
+        refuseAnyListEntryThatLooksLikePersonalData("counterpartyDenyList", request.counterpartyDenyList());
+        refuseAnyListEntryThatLooksLikePersonalData("approverAllowList", request.approverAllowList());
+    }
+
+    /**
+     * FIX 2026-09-24 (owner authorisation 15:46; verifier finding 7 of
+     * _verifier-fidez-trust-pitch-synthesis-gate-2026-09-24.md): the SAME guard now screens every entry of the
+     * mandate lists, at registration AND at amendment (both call this method). Before, an IBAN and an e-mail in
+     * the allow-list were accepted with 201 and sealed verbatim into the mandateSnapshot of every acta the
+     * mandate governs. The guard's shapes are NOT widened here (e-mail, IBAN, card only).
+     *
+     * <p>The position is the entry's index in the list SORTED in natural string order: the JSON decoder
+     * gives the controller an unordered {@code Set}, so the order the client sent is not recoverable, and a
+     * sorted index is the one a client can re-derive. The refusal names field, position and rule, never the
+     * value. The first violating entry refuses the whole request; nothing is registered.
+     */
+    private static void refuseAnyListEntryThatLooksLikePersonalData(String fieldName, java.util.Set<String> entries) {
+        if (entries == null || entries.isEmpty()) {
+            return;
+        }
+        List<String> sorted = entries.stream().filter(java.util.Objects::nonNull).sorted().toList();
+        for (int i = 0; i < sorted.size(); i++) {
+            String reason = com.agentnotary.app.ingest.IdentifierPrivacyGuard.refusalReasonOrNull(
+                    fieldName + "[" + i + "] (index in the list sorted in natural string order)", sorted.get(i));
+            if (reason != null) {
+                throw new IngestRefusedException(
+                        com.agentnotary.app.ingest.IdentifierPrivacyGuard.REFUSAL_CODE, reason);
+            }
+        }
     }
 
     /** The refusal a client sees on THIS path, in the exact shape {@code /api/actions} uses: a
@@ -121,21 +181,35 @@ public class MandateController {
                 .body(new IngestController.IngestRefusal(e.code(), e.getMessage()));
     }
 
+    /** ROUND 2 of 2026-09-24 (owner's third fix): the mandate reads require the caller's API key and answer
+     *  only for the key's own mandates. Another principal's mandate answers exactly like an id that does not
+     *  exist (404 with this one reason text, or an empty version list), so sequential ids enumerate nothing. */
+    static final String NO_SUCH_MANDATE = "No such mandate for this API key";
+
+    private boolean ownedBy(String mandateId, String principal) {
+        return principal != null && registry.latest(mandateId)
+                .map(Mandate::principalId).filter(principal::equals).isPresent();
+    }
+
     @GetMapping("/api/mandates/{mandateId}")
-    public Mandate latest(@PathVariable String mandateId) {
+    public Mandate latest(@PathVariable String mandateId,
+                          @RequestAttribute(ApiKeyAuthFilter.AUTHENTICATED_PRINCIPAL) String principal) {
         return registry.latest(mandateId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "No mandate " + mandateId));
+                .filter(m -> ownedBy(mandateId, principal))
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, NO_SUCH_MANDATE));
     }
 
     @GetMapping("/api/mandates/{mandateId}/versions/{version}")
-    public Mandate version(@PathVariable String mandateId, @PathVariable int version) {
+    public Mandate version(@PathVariable String mandateId, @PathVariable int version,
+                           @RequestAttribute(ApiKeyAuthFilter.AUTHENTICATED_PRINCIPAL) String principal) {
         return registry.findVersion(mandateId, version)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
-                        "No mandate " + mandateId + " version " + version));
+                .filter(m -> ownedBy(mandateId, principal))
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, NO_SUCH_MANDATE));
     }
 
     @GetMapping("/api/mandates/{mandateId}/versions")
-    public List<Mandate> versions(@PathVariable String mandateId) {
-        return registry.allVersions(mandateId);
+    public List<Mandate> versions(@PathVariable String mandateId,
+                                  @RequestAttribute(ApiKeyAuthFilter.AUTHENTICATED_PRINCIPAL) String principal) {
+        return ownedBy(mandateId, principal) ? registry.allVersions(mandateId) : List.of();
     }
 }

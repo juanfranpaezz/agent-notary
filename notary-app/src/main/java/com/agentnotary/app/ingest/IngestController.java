@@ -1,11 +1,14 @@
 package com.agentnotary.app.ingest;
 
 import com.agentnotary.app.acta.ActaStore;
+import com.agentnotary.app.auth.ApiKeyAuthFilter;
+import com.agentnotary.core.mandate.MandateRegistry;
 import com.agentnotary.core.acta.ActaRecord;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
@@ -29,15 +32,64 @@ import org.springframework.web.bind.annotation.RestController;
 public class IngestController {
 
     private final ActaStore actaStore;
+    private final MandateRegistry mandateRegistry;
 
-    public IngestController(ActaStore actaStore) {
+    public IngestController(ActaStore actaStore, MandateRegistry mandateRegistry) {
         this.actaStore = actaStore;
+        this.mandateRegistry = mandateRegistry;
     }
 
+    /**
+     * FIX 1 of 2026-09-24: the request reached here only with a valid API key ({@code ApiKeyAuthFilter},
+     * 401 otherwise). The principal of the mandate the action is witnessed under - the principal the acta
+     * will carry - must be the key's; otherwise 403 and nothing is posted, signed or stored.
+     *
+     * <p>ROUND 2 of 2026-09-24 (gate AMEND-84 finding 3d): an action naming a mandate id that does not exist
+     * is refused {@code 404 MANDATE_NOT_FOUND} over HTTP, before anything is signed or any clientActionRef is
+     * reserved. It used to be witnessed (201, a FAIL acta) and to reserve its ref under that id; ids are
+     * sequential, so another principal's key could pre-claim a ref on the NEXT mandate id and the rightful
+     * owner's later action with that ref was refused 409. {@link ActaStore#ingest} called in-process still
+     * witnesses an unknown id (its own tests pin that); only the HTTP entry point refuses it. A blank or
+     * malformed mandate id is left to the store's own 400 refusals.
+     */
     @PostMapping("/api/actions")
     @ResponseStatus(HttpStatus.CREATED)
-    public ActaRecord submit(@RequestBody ActionEventRequest request) {
+    public ActaRecord submit(@RequestBody ActionEventRequest request,
+                             @RequestAttribute(ApiKeyAuthFilter.AUTHENTICATED_PRINCIPAL) String principal) {
+        if (request != null && request.mandateId() != null) {
+            if (isWellFormedAndPresent(request.mandateId()) && mandateRegistry.latest(request.mandateId()).isEmpty()) {
+                throw new IngestRefusedException(MANDATE_NOT_FOUND, MANDATE_NOT_FOUND + ": no mandate with this id "
+                        + "is registered. Register the mandate first. Nothing was posted, signed or stored, and no "
+                        + "clientActionRef was reserved.", 404);
+            }
+            mandateRegistry.findVersion(request.mandateId(), request.mandateVersion())
+                    .ifPresent(m -> ApiKeyAuthFilter.requireBound(principal, m.principalId()));
+            mandateRegistry.latest(request.mandateId())
+                    .ifPresent(m -> ApiKeyAuthFilter.requireBound(principal, m.principalId()));
+        }
         return actaStore.ingest(request);
+    }
+
+    /** Refusal code: the action names a mandate id no mandate is registered under (HTTP 404). */
+    public static final String MANDATE_NOT_FOUND = "MANDATE_NOT_FOUND";
+
+    /** Non-blank and well-formed UTF-16 (no unpaired surrogate): anything else is the store's 400 to give. */
+    private static boolean isWellFormedAndPresent(String s) {
+        if (s.isBlank()) {
+            return false;
+        }
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (Character.isHighSurrogate(c)) {
+                if (i + 1 >= s.length() || !Character.isLowSurrogate(s.charAt(i + 1))) {
+                    return false;
+                }
+                i++;
+            } else if (Character.isLowSurrogate(c)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** The refusal a client sees: a value-free {@code code} it can branch on, plus the reason in words. */
