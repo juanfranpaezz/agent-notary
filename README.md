@@ -435,8 +435,8 @@ including through the packaged `acta-verify.jar`.
   (`mandate-1`, `mandate-2`, ... shared by all principals), so the id a key holder got back revealed how many ids
   had been issued to everybody (an upper bound on registrations) and made every lower id guessable; the equal-404
   rule hid whether a guess existed, not the count (measured then: after A registered `mandate-1`..`mandate-3`, B's
-  first registration returned `mandate-4`). A random id reveals neither: a guess hits a registered id with
-  probability 2^-128, and consecutive registrations carry no order (`MandateRegistryOpaqueIdTest`: 1,000 ids, all
+  first registration returned `mandate-4`). A random id reveals neither: one guess hits any of N registered ids with
+  probability N×2^-128, and consecutive registrations carry no order (`MandateRegistryOpaqueIdTest`: 1,000 ids, all
   distinct, none numeric, 400-600 ascending consecutive pairs where a counter gives 999; a guess derived from a
   caller's own id answers byte-for-byte like a missing id, `ReadAuthorizationHttpTest`). Wire shape: the field is
   still a string with the `mandate-` prefix; no schema puts a pattern on it; the SDK and both demo scripts read it
@@ -445,11 +445,15 @@ including through the packaged `acta-verify.jar`.
   registers nothing, checked against the registry's own count rather than the id: a `null` entry in EACH of the four
   lists (`allowedCurrencies`, `counterpartyAllowList`, `counterpartyDenyList`, `approverAllowList`), at registration
   and at amendment, answers `400 INGEST_FIELD_MALFORMED` naming the list (`MandateNullListEntryRefusalHttpTest`,
-  round 5; round 4 had covered two lists). Other failure modes after validation were not exercised. Response TIMING (measured by the verifier on
-  25-09-2026, median of 30 requests per case, loopback): amend, another principal's mandate vs a missing id,
-  +10 µs; actions, +124 µs; both inside the noise between two MISSING ids (-195 µs and -125 µs). So no timing
-  leak is detectable at that sample size; differences of that order (up to about 200 µs, the swing between the two missing-id arms) cannot be excluded at n=30 (the action route
-  does more lookups for another principal's mandate than for a missing one), and larger samples were not run. An amendment that
+  round 5; round 4 had covered two lists). Other failure modes after validation were not exercised. Response TIMING (measured by the round-5 gate on
+  loopback, one Windows host, 2026-09-25, with the opaque ids; n=1000 requests per arm after 300 warm-up requests,
+  arms interleaved and rotated): another principal's mandate minus a missing id, +7 µs on actions and +20 µs on
+  amend; one missing id minus another missing id, -38 µs on actions and -6 µs on amend. Positive control: a 100 µs
+  delay planted on the another-principal path (then reverted) was measured as +116 µs on actions and +108 µs on
+  amend, so a difference of that size is detected. So no timing leak is detectable at that sample size;
+  differences below about 40 µs cannot be excluded (the action route does more lookups for another principal's
+  mandate than for a missing one). The earlier figures (n=30 per case, taken on the counter ids before round 5)
+  are superseded. An amendment that
   names another principal in its body is `403` whether or not the id exists. `GET /api/actas/audit-chain`
   returns only the caller's own totals (see the tail-truncation item above). An acta witnessed for a mandate
   VERSION that does not exist carries the `UNKNOWN` placeholder and, after the `POST` that returned it, can be
@@ -468,17 +472,28 @@ including through the packaged `acta-verify.jar`.
   access log off (the default) is allowed. **Since round 5 (2026-09-25, S65b) it also refuses any pattern that writes the
   request line or the query string** - `%r` (the request line carries the query string) or `%q` - including the
   named patterns `common` (Spring Boot's default) and `combined`, which both contain `%r`; the refusal names
-  `server.tomcat.accesslog.pattern` and the element. Why: an API key a client wrongly puts in the URL is refused
-  `401` and, until this round, still landed in the access-log file (1 hit per request, measured 2026-09-25). So
+  `server.tomcat.accesslog.pattern` and the element. Why: an API key a client wrongly puts in the URL, with no valid
+  `Authorization` header, is refused `401` and, until this round, still landed in the access-log file (1 hit per
+  request, measured 2026-09-25); this refusal closes that ACCESS-log route only (see "What the guard does NOT
+  cover" at the end of this item). So
   `server.tomcat.accesslog.enabled=true` alone now refuses to start (`theAccessLogWithItsDefaultPatternRefusesToStart`);
   to keep an access log, print the path without its query string, e.g. `%h %l %u %t "%m %U" %s %b` (`%U` is the
   path, `%m` the method; tested to start and serve, `theAccessLogWithAPathOnlyPatternStarts`). A `%{name}r`
   request-attribute element is not the request line and is allowed. Each of the four logging settings above has a
   does-not-fire twin since round 5 (the same setting at its safe value starts and serves an authenticated request
   with 0 key hits in the log), so the guard is shown to read the value, not the presence. Send the key only in
-  the `Authorization` header. It runs once, at start-up, right after the logging system is
+  the `Authorization` header, never in the URL. It runs once, at start-up, right after the logging system is
   configured and before the web server exists; this build ships no endpoint that changes a log level at
   runtime, and a level lowered inside the running process by other means is not re-checked.
+  **What the guard does NOT cover - a key in the URL of a SERVED request (measured by the round-5 gate on
+  loopback, one Windows host, 2026-09-25):** a key in the URL is refused `401` only when the request carries no
+  valid `Authorization` header. Sent together with a valid header, the request is served (`200`), and at
+  `logging.level.root=DEBUG` or `logging.level.org.springframework.web=DEBUG` Spring MVC's `DispatcherServlet`
+  writes the URI with its query string, key included, to the APPLICATION log (1 hit per request; the refused
+  `401` request was not logged). The start-up guard does NOT refuse either setting. Operator rule, NOT enforced by
+  the guard: keep `logging.level.root` and `logging.level.org.springframework.web` (and any logger under it) at
+  INFO while the notary serves real keys; TRACE, which prints at least what DEBUG prints, was not measured. This
+  application-log route is disclosed, not closed in code.
 - **The personal-data guard is a SHAPE check and is evadable (disclosed 2026-09-24, not widened).** Both the
   ingest field guard and the mandate-list guard (allow, deny and approver lists) refuse only an e-mail, an
   IBAN (mod-97) and a card number (Luhn) in their plain written forms. The same values written with dots,

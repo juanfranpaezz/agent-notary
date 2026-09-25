@@ -30,7 +30,9 @@ import org.springframework.boot.test.web.server.LocalServerPort;
  * exist used to be witnessed (201) and to RESERVE its clientActionRef under that id. Mandate ids are
  * sequential, so principal B's key could pre-claim a ref on principal A's NEXT mandate and A's own later
  * action with that ref was refused 409. Now: 404 MANDATE_NOT_FOUND, no acta, no reservation.
- * Reproduces the exact sequence the gate ran. RED at the round-1 tree (201, then 409).
+ * The round-2/3 form of the first test reproduced the exact sequence the gate ran and was RED at the round-1
+ * tree (201, then 409). Since round 5 (opaque ids) that sequence cannot be run, and neither test here observes
+ * a reservation: see the first test's javadoc for what they do prove.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "agent-notary.test-context=unknown-mandate-action")
@@ -91,10 +93,15 @@ class UnknownMandateActionHttpTest {
     }
 
     /** Round 5 (2026-09-25): mandate ids are opaque, so B can no longer compute A's NEXT id and pre-claim a ref on
-     *  it (the round-3 form of this test). What B can still do is name an id that does not exist together with a ref
-     *  and hope the ref gets reserved; it is not - the refusal posts nothing and reserves nothing. */
+     *  it (the round-3 form of this test). What this test PROVES: B's action naming an id that does not exist is
+     *  refused {@code 404 MANDATE_NOT_FOUND} and produces no acta, and A can afterwards use the same ref on A's own
+     *  mandate (201). What it does NOT prove: that no reservation was made under the unknown id. Refs are keyed by
+     *  (mandateId, ref) ({@code ActaStore.clientActionRefKey}), so a ref reserved under the unknown id could not
+     *  collide with the same ref under A's id, and the final "not 409" check passes either way (round-5 gate, A2).
+     *  That nothing is reserved rests on {@code IngestController.submit} throwing the 404 before
+     *  {@code actaStore.ingest} is called, which this test does not observe directly. */
     @Test
-    void aRefusedActionOnAnUnknownMandateIdReservesNothingForItsRef() throws Exception {
+    void anActionOnAnUnknownMandateIdIsRefusedWithNoActaAndItsRefStaysUsableOnAnotherMandate() throws Exception {
         String unknown = "mandate-" + "0".repeat(32);
         String ref = "preclaim-" + UUID.randomUUID();
         int actasBefore = actaStore.all().size();
