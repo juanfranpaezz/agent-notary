@@ -174,6 +174,34 @@ class NewCounterpartyControlTest {
     }
 
     @Test
+    void payeeApprovedUnderFlagOffV1_isSeenUnderFlagOnV2() {
+        // Gate amend 2026-09-25: "any version" includes a version whose mandate did NOT declare the rule.
+        // The test above registers v1 with the flag ON, so a regression that records a payee as seen only
+        // while the flag is on (planted defect P12) passed every N7 test. This one registers v1 with it OFF.
+        MandateRegistry registry = new MandateRegistry();
+        Mandate v1 = registry.register(request(null));
+        assertNull(v1.newCounterpartyRequiresApproval());
+        ActaStore store = store(registry, Clock.systemUTC());
+        ActaRecord underV1 = store.ingest(pay(v1, "pay", "seller-known", 100L, true));
+        assertEquals(ActaCanonical.ACTA_FORMAT_VERSION, underV1.actaFormatVersion());
+        assertTrue(verdict(underV1, InvariantVerifier.MANDATE_RESPECTED).pass());
+        assertTrue(verdict(underV1, InvariantVerifier.APPROVAL_VALID).pass());
+
+        MandateRequest amended = new MandateRequest(PRINCIPAL, "agent-n7", null,
+                Instant.parse("2027-06-01T00:00:00Z"), 1_000_000L, 5_000_000L, Set.of("USD"),
+                Set.of("seller-new-7", "seller-known", "seller-x"), Set.of(), 200_000L, Set.of("cfo-1"),
+                10_000_000L, true);
+        Mandate v2 = registry.amend(v1.mandateId(), amended);
+        assertEquals(2, v2.version());
+        assertEquals(Boolean.TRUE, v2.newCounterpartyRequiresApproval());
+
+        ActaRecord underV2 = store.ingest(pay(v2, "pay", "seller-known", 100L, false));
+        assertEquals(Boolean.FALSE, underV2.counterpartyNewUnderMandate(),
+                "a payee approved under the flag-off v1 must count as seen under the flag-on v2");
+        assertApproval(underV2, true, "APPROVAL_NOT_REQUIRED");
+    }
+
+    @Test
     void flagOff_samePlantedPayment_passes_andEmitsV4() {
         for (Boolean off : new Boolean[] {null, Boolean.FALSE}) {
             MandateRegistry registry = new MandateRegistry();

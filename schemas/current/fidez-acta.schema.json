@@ -173,5 +173,36 @@
       "minLength": 1,
       "$comment": "The client own idempotency key, inside the signed facts. acta3.json line 104 emits demo-acta3, so the double-debit-on-retry defence has SHIPPED."
     }
-  }
+  },
+  "allOf": [
+    {
+      "$comment": "Gate amend 2026-09-25: a v4 acta carries NEITHER four-controls field, whatever its value, mirroring the offline verifier, which refuses such a file as ACTA_FORMAT_UNSUPPORTED (frozen AC-1.8). Before this, the enum [v4, v5] had no per-version coupling and the schema accepted a v4 acta carrying counterpartyNewUnderMandate (measured by EmittedActaSchemaLiveConformanceTest).",
+      "if": {
+        "properties": { "actaFormatVersion": { "const": "agent-notary-acta/v4" } },
+        "required": ["actaFormatVersion"]
+      },
+      "then": {
+        "properties": {
+          "counterpartyNewUnderMandate": false,
+          "mandateSnapshot": { "properties": { "newCounterpartyRequiresApproval": false } }
+        }
+      }
+    },
+    {
+      "$comment": "Gate amend 2026-09-25: a v5 acta carries its control tail - the notary observation counterpartyNewUnderMandate and a snapshot declaring newCounterpartyRequiresApproval=true - the same pairing the offline verifier requires before re-hashing.",
+      "if": {
+        "properties": { "actaFormatVersion": { "const": "agent-notary-acta/v5" } },
+        "required": ["actaFormatVersion"]
+      },
+      "then": {
+        "required": ["counterpartyNewUnderMandate"],
+        "properties": {
+          "mandateSnapshot": {
+            "required": ["newCounterpartyRequiresApproval"],
+            "properties": { "newCounterpartyRequiresApproval": { "const": true } }
+          }
+        }
+      }
+    }
+  ]
 }

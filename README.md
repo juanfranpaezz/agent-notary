@@ -289,10 +289,14 @@ ever paid before used to pass clean (mandate respected, approval not required, n
 - **What "new" means, exactly.** A counterparty is NEW under a mandate unless an earlier acta in this
   notary, citing the same `mandateId` (any version) and the same principal and naming the same
   counterparty (compared after `normalizeId`: NFKC, invisible characters stripped, lower-cased), passed
-  BOTH `MANDATE_RESPECTED` and `APPROVAL_VALID`. The other four rules are not part of the test on purpose:
-  they say nothing about whether the principal authorised this payee, and one of them (chain continuity)
-  is never a performed check on a freshly sealed acta, so "every rule passed" would keep every payee
-  new forever.
+  BOTH `MANDATE_RESPECTED` and `APPROVAL_VALID`. "Any version" includes a version registered with the
+  rule off: a payee paid and passed under it counts as seen once a later version turns the rule on. The
+  acta's `allPass()` is deliberately NOT the test. Not because it would never be true: on an honest fresh
+  acta whose five performed checks pass it IS true, since the sixth stored verdict,
+  `CHAIN_CONTINUITY_UNVERIFIED`, is recorded with `pass=true`. The reason is that `allPass()` also ANDs
+  four rules unrelated to whether the principal authorised this payee (`MONEY_CONSERVATION`,
+  `NO_OVERDRAFT`, `RAIL_MATCH` and that chain verdict), so an unrelated failure, for example a rail
+  mismatch, would keep an authorised payee new.
 - **What it records.** When the rule is on and the counterparty is NEW, a human approval is required
   (in addition to the existing amount threshold). No approval -> `APPROVAL_VALID` FAIL with the code
   `APPROVAL_MISSING_NEW_COUNTERPARTY`. An approval that is present runs the same checks as any other
@@ -310,7 +314,10 @@ ever paid before used to pass clean (mandate respected, approval not required, n
   under the domain `agent-notary:acta:v5:`. Every other acta is still `agent-notary-acta/v4`, byte for
   byte as before (guarded by `ControlFreeByteIdentityGoldenTest`). The offline verifier and
   `acta-verify-cli` accept both; a v4 acta carrying either control field, or a v5 acta missing them, is
-  refused as `ACTA_FORMAT_UNSUPPORTED`.
+  refused as `ACTA_FORMAT_UNSUPPORTED`. On a v4 acta the KEY is refused whatever its value: a value the
+  parser would drop (`null`, or `false` for the snapshot flag, which is stored as absent) is refused when
+  the file is read, any other value by the verifier. `fidez-acta.schema.json` enforces the same pairing
+  (v4 forbids both fields, v5 requires both, with the snapshot flag `true`).
 
 Order of operations at ingest (the one ordering that decides correctness):
 

@@ -2,6 +2,7 @@ package com.agentnotary.core.acta;
 
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -48,8 +49,11 @@ public final class ActaJson {
     public static final String UNKNOWN_FIELD_CODE = "ACTA_JSON_UNKNOWN_FIELD";
 
     public static ActaRecord fromJson(String json) {
+        ActaRecord record;
+        JsonNode document;
         try {
-            return MAPPER.readValue(json, ActaRecord.class);
+            record = MAPPER.readValue(json, ActaRecord.class);
+            document = MAPPER.readTree(json);
         } catch (com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException e) {
             throw new IllegalArgumentException(UNKNOWN_FIELD_CODE + ": this acta carries the property "
                     + e.getPropertyName() + ", which " + ActaCanonical.ACTA_FORMAT_VERSION + " does not "
@@ -73,5 +77,42 @@ public final class ActaJson {
         } catch (Exception e) {
             throw new IllegalArgumentException("Could not parse acta JSON: " + e.getMessage(), e);
         }
+        String controlKeyRefusal = v4ControlKeyRefusalOrNull(document, record);
+        if (controlKeyRefusal != null) {
+            throw new IllegalArgumentException(controlKeyRefusal);
+        }
+        return record;
+    }
+
+    /**
+     * Gate amend 2026-09-25, frozen AC-1.8: a v4 acta whose JSON carries a four-controls key is refused
+     * WHATEVER THE KEY'S VALUE. {@link ActaCanonical#formatRejectionReasonOrNull} only sees the parsed
+     * record, and the parse loses two of those values: {@code "counterpartyNewUnderMandate" : null} stays
+     * null, and a snapshot {@code "newCounterpartyRequiresApproval"} of {@code false} or {@code null} is
+     * normalised to absent. Such a v4 record re-hashed clean and verified OVERALL PASS (exit 0 in the CLI)
+     * while the file carried bytes that no hash and no signature cover. The KEY is therefore checked here,
+     * on the document. A v4 record that still carries the value after the parse is left to the
+     * record-level refusal, which reports the same {@code ACTA_FORMAT_UNSUPPORTED} code.
+     */
+    static String v4ControlKeyRefusalOrNull(JsonNode document, ActaRecord record) {
+        if (!ActaCanonical.ACTA_FORMAT_VERSION.equals(record.actaFormatVersion())) {
+            return null;
+        }
+        JsonNode snapshot = document.get("mandateSnapshot");
+        boolean observationKey = document.has("counterpartyNewUnderMandate");
+        boolean snapshotFlagKey = snapshot != null && snapshot.has("newCounterpartyRequiresApproval");
+        if (!observationKey && !snapshotFlagKey) {
+            return null;
+        }
+        if (ActaCanonical.formatRejectionReasonOrNull(record) != null) {
+            return null;   // the value survived the parse, so the verifier refuses it by the same code
+        }
+        return "ACTA_FORMAT_UNSUPPORTED: this acta declares " + ActaCanonical.ACTA_FORMAT_VERSION + " but its JSON "
+                + "carries the four-controls key "
+                + (observationKey ? "counterpartyNewUnderMandate" : "mandateSnapshot.newCounterpartyRequiresApproval")
+                + ", which " + ActaCanonical.ACTA_FORMAT_VERSION + " never signs. Its value (null, or false, "
+                + "which is stored as absent) would be dropped by the parser, so the record would re-hash clean "
+                + "while the file carries bytes that no hash and no signature cover. The document is refused, "
+                + "whatever the key's value, rather than verified without them.";
     }
 }

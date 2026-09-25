@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.agentnotary.core.ledger.LedgerAccountRef;
@@ -148,6 +149,24 @@ class ActaFormatV5Test {
         ActaOfflineVerifier.Outcome b = verifyJson(withSnapshotFlag);
         assertFalse(b.overallPass());
         assertTrue(b.hashIntegrityDetail().contains("ACTA_FORMAT_UNSUPPORTED"), b.hashIntegrityDetail());
+
+        // Gate amend 2026-09-25 (AC-1.8, "whatever its value"): a null observation, and a snapshot flag of
+        // false or null, were DROPPED by the parser (null stays null; false is normalised to absent), so the
+        // v4 record re-hashed clean and verified OVERALL PASS with bytes no hash and no signature cover.
+        // Each is now refused at parse, by name.
+        String[] droppedByTheParser = {
+            v4.replaceFirst("\\{", "{ \"counterpartyNewUnderMandate\" : null,"),
+            v4.replaceFirst("\"mandateSnapshot\" : \\{",
+                    "\"mandateSnapshot\" : { \"newCounterpartyRequiresApproval\" : false,"),
+            v4.replaceFirst("\"mandateSnapshot\" : \\{",
+                    "\"mandateSnapshot\" : { \"newCounterpartyRequiresApproval\" : null,")
+        };
+        for (String variant : droppedByTheParser) {
+            assertNotEquals(v4, variant);
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, () -> verifyJson(variant),
+                    "a v4 acta carrying a control key was not refused: " + variant);
+            assertTrue(refused.getMessage().startsWith("ACTA_FORMAT_UNSUPPORTED"), refused.getMessage());
+        }
     }
 
     @Test

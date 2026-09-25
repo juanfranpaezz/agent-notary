@@ -32,8 +32,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * stale quietly afterwards: the next format bump turns a check red instead of rotting a document.
  *
  * <p><b>Two things here are deliberately strict, and both are load-bearing.</b>
- * {@code fidez-acta.schema.json} pins {@code actaFormatVersion} with {@code const}, so a bump to v4
- * fails the build. Every object schema sets {@code additionalProperties: false}, so an ADDED field
+ * {@code fidez-acta.schema.json} pins {@code actaFormatVersion} to a closed enum,
+ * {@code agent-notary-acta/v4} and {@code agent-notary-acta/v5} and nothing else, so a bump to any
+ * other version fails the build. Every object schema sets {@code additionalProperties: false}, so an ADDED field
  * fails it too. Without those two the schemas would validate everything forever and detect nothing,
  * which is worse than having no check at all.
  *

@@ -277,6 +277,44 @@ class EmittedActaSchemaLiveConformanceTest {
                 "rejected, but no violation names the extra field: " + violations);
     }
 
+    @Test
+    @DisplayName("FIRES both ways: the four-controls fields are coupled to the declared acta format version")
+    void fires_onControlFieldsThatDoNotMatchTheDeclaredFormatVersion() {
+        // Gate amend 2026-09-25 (advisory): the schema pinned actaFormatVersion to {v4, v5} with no
+        // per-version field coupling, so it accepted a v4 acta carrying the v5-only fields and a v5 acta
+        // missing them - looser than the offline verifier, which refuses both as ACTA_FORMAT_UNSUPPORTED.
+        JsonNode live = oneLiveActa();
+        assertEquals(ActaCanonical.ACTA_FORMAT_VERSION, live.get("actaFormatVersion").asText(),
+                "the fixture must be a live v4 acta");
+        assertEquals(List.of(), FidezSchemas.violations(FidezSchemas.ACTA, live), "does not fire: the untouched live v4");
+
+        ObjectNode v4WithObservation = (ObjectNode) live.deepCopy();
+        v4WithObservation.put("counterpartyNewUnderMandate", false);
+        assertRejectedNaming(v4WithObservation, "counterpartyNewUnderMandate", "a v4 acta carrying counterpartyNewUnderMandate");
+
+        ObjectNode v4WithSnapshotFlag = (ObjectNode) live.deepCopy();
+        ((ObjectNode) v4WithSnapshotFlag.get("mandateSnapshot")).put("newCounterpartyRequiresApproval", true);
+        assertRejectedNaming(v4WithSnapshotFlag, "newCounterpartyRequiresApproval",
+                "a v4 acta whose snapshot carries newCounterpartyRequiresApproval");
+
+        ObjectNode v5WithoutTail = (ObjectNode) live.deepCopy();
+        v5WithoutTail.put("actaFormatVersion", ActaCanonical.ACTA_FORMAT_VERSION_V5);
+        assertRejectedNaming(v5WithoutTail, "counterpartyNewUnderMandate", "a v5 acta without its control tail");
+
+        ObjectNode v5WithTail = v5WithoutTail.deepCopy();
+        v5WithTail.put("counterpartyNewUnderMandate", false);
+        ((ObjectNode) v5WithTail.get("mandateSnapshot")).put("newCounterpartyRequiresApproval", true);
+        assertEquals(List.of(), FidezSchemas.violations(FidezSchemas.ACTA, v5WithTail),
+                "does not fire: a v5-shaped acta carrying both control fields");
+    }
+
+    private static void assertRejectedNaming(JsonNode acta, String field, String whatItIs) {
+        List<String> violations = FidezSchemas.violations(FidezSchemas.ACTA, acta);
+        assertFalse(violations.isEmpty(), whatItIs + " was ACCEPTED by the acta schema");
+        assertTrue(violations.stream().anyMatch(v -> v.contains(field)),
+                "rejected, but no violation names " + field + ": " + violations);
+    }
+
     // ------------------------------------------------------------------------------- the plumbing
 
     private JsonNode oneLiveActa() {
