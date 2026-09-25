@@ -3,11 +3,14 @@ package com.agentnotary.sdk;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
-import java.io.UncheckedIOException;
+import java.net.ConnectException;
+import java.net.NoRouteToHostException;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 
 /**
@@ -36,6 +39,15 @@ import java.time.Duration;
  * produces a second debit. Both extend {@link FidezCallFailure}, so one catch block covers the HTTP
  * failures of every method, and both carry the status and the raw body.
  *
+ * <p><b>No HTTP answer at all is a failure of the SAME family.</b> When a call gets no answer - the
+ * connection is refused, the notary does not answer before the timeout, or the connection breaks
+ * while the answer is being read - the method throws {@link FidezTransportFailureException}, also a
+ * {@link FidezCallFailure}, carrying the original {@code IOException} as its cause and a
+ * machine-readable {@link TransportFailureReason} (TIMEOUT, UNREACHABLE, IO). It used to escape as a
+ * bare {@code UncheckedIOException}, outside the family a caller is told to catch, so a caller that
+ * followed this contract missed exactly the failure a payment path meets most often. After a TIMEOUT
+ * or an IO failure on a write the outcome is as UNKNOWN as after a 5xx.
+ *
  * <p><b>What this client deliberately CANNOT do</b>, stated so nobody assumes otherwise: it does not
  * amend a mandate, it does not read the chain audit endpoint, it does not verify a signature, it does
  * not retry, it does not persist anything, it does not speak MCP, and it has no notion of a partner
@@ -46,8 +58,12 @@ public final class FidezClient {
     /** Every PEM starts with this, whatever label follows it. The only check there is for a key. */
     private static final String PEM_HEADER_PREFIX = "-----BEGIN";
 
+    /** The per-request deadline every public constructor uses. */
+    static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofSeconds(30);
+
     private final URI baseUri;
     private final HttpClient http;
+    private final Duration requestTimeout;
 
     public FidezClient(URI baseUri) {
         this(baseUri, HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build());
@@ -71,9 +87,16 @@ public final class FidezClient {
     }
 
     public FidezClient(URI baseUri, HttpClient http, String apiKey) {
+        this(baseUri, http, apiKey, DEFAULT_REQUEST_TIMEOUT);
+    }
+
+    /** Package-private on purpose: callers get {@link #DEFAULT_REQUEST_TIMEOUT}; tests shorten it so a
+     *  stub notary that never answers does not cost 30 seconds per case. */
+    FidezClient(URI baseUri, HttpClient http, String apiKey, Duration requestTimeout) {
         this.apiKeyOrNull = apiKey == null || apiKey.isBlank() ? null : apiKey.trim();
         this.baseUri = baseUri;
         this.http = http;
+        this.requestTimeout = requestTimeout;
     }
 
     /**
@@ -274,7 +297,7 @@ public final class FidezClient {
         HttpRequest request = HttpRequest.newBuilder(baseUri.resolve(path))
                 .header("Authorization", "Bearer " + apiKeyOrNull)
                 .header("Content-Type", "application/json")
-                .timeout(Duration.ofSeconds(30))
+                .timeout(requestTimeout)
                 .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
                 .build();
         return send(request, HttpResponse.BodyHandlers.ofString());
@@ -288,7 +311,7 @@ public final class FidezClient {
         }
         HttpRequest request = HttpRequest.newBuilder(baseUri.resolve(path))
                 .header("Authorization", "Bearer " + apiKeyOrNull)
-                .timeout(Duration.ofSeconds(30))
+                .timeout(requestTimeout)
                 .GET()
                 .build();
         return send(request, HttpResponse.BodyHandlers.ofString());
@@ -296,7 +319,7 @@ public final class FidezClient {
 
     private <T> HttpResponse<T> get(String path, HttpResponse.BodyHandler<T> handler) {
         HttpRequest request = HttpRequest.newBuilder(baseUri.resolve(path))
-                .timeout(Duration.ofSeconds(30))
+                .timeout(requestTimeout)
                 .GET()
                 .build();
         return send(request, handler);
@@ -306,11 +329,30 @@ public final class FidezClient {
         try {
             return http.send(request, handler);
         } catch (IOException e) {
-            throw new UncheckedIOException("Request to " + request.uri() + " failed", e);
+            // Every IOException out of HttpClient.send means no usable HTTP answer arrived. It stays in the
+            // FidezCallFailure family so the one catch block the contract documents also covers it.
+            throw new FidezTransportFailureException(request.method() + " " + request.uri().getPath(),
+                    request.uri(), classify(e), e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted while calling " + request.uri(), e);
         }
+    }
+
+    /**
+     * The reason a caller can act on, from the transport exception. A connect timeout is also an
+     * {@code HttpTimeoutException}, so it is a TIMEOUT. Anything not recognised is IO - never
+     * UNREACHABLE, because UNREACHABLE is the one reason that says no connection was established.
+     */
+    static TransportFailureReason classify(IOException e) {
+        if (e instanceof HttpTimeoutException) {
+            return TransportFailureReason.TIMEOUT;
+        }
+        if (e instanceof ConnectException || e instanceof UnknownHostException
+                || e instanceof NoRouteToHostException) {
+            return TransportFailureReason.UNREACHABLE;
+        }
+        return TransportFailureReason.IO;
     }
 
     /** Convenience: a mutable JSON object to build a request in, without dragging in a DTO layer. */
@@ -318,15 +360,6 @@ public final class FidezClient {
         return FidezSchemas.mapper().createObjectNode();
     }
 
-    /**
-     * Every way a call to a REACHABLE notary can fail, with the status and the RAW body always
-     * attached - whichever of the methods was called. Catch this to handle them all; catch a subtype
-     * to act on WHAT IS KNOWN, which is the distinction that decides whether a retry is safe.
-     *
-     * <p>A body that arrives with the right status but the wrong SHAPE is a
-     * {@code FidezSchemas.FidezSchemaViolation} instead: that is the contract being broken, not the
-     * call failing.
-     */
     /** A write attempted with no API key: refused CLIENT-SIDE, before any network call. */
     public static final class FidezMissingCredentialException extends IllegalStateException {
 
@@ -339,6 +372,26 @@ public final class FidezClient {
         }
     }
 
+    /**
+     * Every way a call to the notary can fail once it has been sent - whichever of the methods was
+     * called. Catch this to handle them all; catch a subtype to act on WHAT IS KNOWN, which is the
+     * distinction that decides whether a retry is safe:
+     * <ul>
+     *   <li>{@link FidezRefusedException} - a 4xx: nothing posted, no acta.</li>
+     *   <li>{@link FidezOutcomeUnknownException} - any other unexpected status: outcome unknown.</li>
+     *   <li>{@link FidezUnusableResponseException} - the success status with a body that is unusable.</li>
+     *   <li>{@link FidezTransportFailureException} - NO HTTP answer at all (connection refused, timed
+     *       out, broken mid-answer), with a machine-readable {@link TransportFailureReason};
+     *       {@link #httpStatus()} is {@link FidezTransportFailureException#NO_HTTP_STATUS}, the body is
+     *       {@code null}, and the cause is the original {@code IOException}.</li>
+     * </ul>
+     * The first three always carry the status and the RAW body.
+     *
+     * <p>A body that arrives with the right status but the wrong SHAPE is a
+     * {@code FidezSchemas.FidezSchemaViolation} instead: that is the contract being broken, not the
+     * call failing. A call made with no API key never reaches the wire and is a
+     * {@link FidezMissingCredentialException}, which is not in this family.
+     */
     public abstract static class FidezCallFailure extends RuntimeException {
 
         private static final long serialVersionUID = 1L;
@@ -348,7 +401,11 @@ public final class FidezClient {
         private final String responseBody;
 
         FidezCallFailure(String message, int httpStatus, String code, String responseBody) {
-            super(message);
+            this(message, httpStatus, code, responseBody, null);
+        }
+
+        FidezCallFailure(String message, int httpStatus, String code, String responseBody, Throwable cause) {
+            super(message, cause);
             this.httpStatus = httpStatus;
             this.code = code;
             this.responseBody = responseBody;
@@ -358,7 +415,8 @@ public final class FidezClient {
             return httpStatus;
         }
 
-        /** The refusal code the notary named, or {@code UNPARSEABLE_REFUSAL} when it named none. */
+        /** The refusal code the notary named, or {@code UNPARSEABLE_REFUSAL} when it named none;
+         *  {@code TRANSPORT_<reason>} when there was no HTTP answer at all. */
         public String code() {
             return code;
         }
@@ -433,6 +491,58 @@ public final class FidezClient {
 
         FidezUnusableResponseException(String message, int httpStatus, String body) {
             super(message, httpStatus, "UNUSABLE_RESPONSE", body);
+        }
+    }
+
+    /** Why a call got no HTTP answer at all: the machine-readable half of a {@link FidezTransportFailureException}. */
+    public enum TransportFailureReason {
+        /** The notary did not answer before a deadline: the connection was not established within the
+         *  connect timeout, or the request went out and no answer arrived within the request timeout.
+         *  On a write the outcome is UNKNOWN. */
+        TIMEOUT,
+        /** No connection was established for this call: refused, unknown host, no route to host. */
+        UNREACHABLE,
+        /** The connection broke during the exchange (reset, closed early, a body shorter than announced),
+         *  or any transport error not recognised as the other two. On a write the outcome is UNKNOWN. */
+        IO
+    }
+
+    /**
+     * The call got NO usable HTTP answer; {@link #reason()} says which way. The original
+     * {@code IOException} is the {@linkplain #getCause() cause}; there is no status and no body.
+     *
+     * <p>It is a {@link FidezCallFailure} so the one catch block the contract tells callers to write
+     * catches it too. Until 2026-09-25 it escaped as a bare {@code UncheckedIOException}, so a caller
+     * that wired a Fidez call into a payment path and caught only {@code FidezCallFailure} would have
+     * let a timeout abort a payment that nobody decided to stop.
+     *
+     * <p>What to DO about it (proceed, hold, stop) is the caller's policy, not this client's. What this
+     * client states is only what it knows: after a TIMEOUT or IO failure on a write the notary may or
+     * may not have acted, so resolve it by the {@code clientActionRef} that was sent - never with a new one.
+     */
+    public static final class FidezTransportFailureException extends FidezCallFailure {
+
+        private static final long serialVersionUID = 1L;
+
+        /** The {@link #httpStatus()} of a call that got no HTTP answer. */
+        public static final int NO_HTTP_STATUS = -1;
+
+        private final TransportFailureReason reason;
+
+        FidezTransportFailureException(String what, URI uri, TransportFailureReason reason, IOException cause) {
+            super(what + " got NO HTTP answer (" + reason + ") from " + uri + ": " + cause + ". "
+                    + (reason == TransportFailureReason.UNREACHABLE
+                            ? "No connection was established for this call. "
+                            : "If this was a write, the notary MAY OR MAY NOT have acted: the OUTCOME IS "
+                                    + "UNKNOWN. Resolve it by the clientActionRef the call sent. ")
+                    + "Re-submit only with the SAME clientActionRef - a NEW one is a second debit.",
+                    NO_HTTP_STATUS, "TRANSPORT_" + reason.name(), null, cause);
+            this.reason = reason;
+        }
+
+        /** TIMEOUT, UNREACHABLE or IO. Switch on this, never on the message. */
+        public TransportFailureReason reason() {
+            return reason;
         }
     }
 }

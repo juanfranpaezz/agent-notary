@@ -78,6 +78,20 @@ List<String> old = FidezSchemas.violationsAgainstFrozenV3(FidezSchemas.ACTA, arc
 framework, no configuration system. There is deliberately **no MCP protocol layer** here: not built,
 not stubbed, not designed.
 
+**What to catch.** Every failure of a call that was sent is a `FidezClient.FidezCallFailure`:
+`FidezRefusedException` (a 4xx: nothing posted), `FidezOutcomeUnknownException` (any other unexpected
+status: the notary may or may not have acted), `FidezUnusableResponseException` (the success status
+with an unusable body), and `FidezTransportFailureException` when there was **no HTTP answer at all**.
+That last one carries the original `IOException` as its cause and a machine-readable `reason()`:
+`TIMEOUT` (no answer before the connect or the request deadline; the client's own defaults are 10 s
+and 30 s), `UNREACHABLE` (no connection was established: refused, unknown host, no route) or `IO` (the
+connection broke mid-answer, or any other transport error). Its `httpStatus()` is `-1`, its `code()` is
+`TRANSPORT_<reason>` and its body is `null`. After `TIMEOUT` or `IO` on a write the outcome is UNKNOWN:
+resolve it by the `clientActionRef` that was sent, and re-submit only with that same ref. Until
+2026-09-25 a transport failure escaped as a bare `UncheckedIOException`, so a caller that caught only
+`FidezCallFailure` missed it. A call with no API key never reaches the wire and throws
+`FidezMissingCredentialException`, which is not in this family.
+
 ## Known limits, stated rather than implied
 
 - The schemas encode the shape the system EMITS, which is not the same as the shape it INTENDS. Where
