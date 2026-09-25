@@ -109,11 +109,18 @@ public final class ActaStore {
      *  mandate id across versions, currency), the {@code [receivedAtEpochSecond, amountMinor]} of every
      *  witnessed positive-amount action, pass or fail (the day bucket's convention), in arrival order.
      *  Kept for every known-mandate action whether or not the mandate declares the window, so a window
-     *  switched on in v2 sees v1's recent actions. Entries older than
-     *  {@link MandateRegistry#ROLLING_WINDOW_MAX_SECONDS} are evicted on the next ingest to the same
-     *  bucket. IN MEMORY: a restart empties it and every window restarts at zero (under-counts, the
-     *  unsafe direction). See README Limits. {@link #ingest} is synchronized, so plain deques suffice. */
+     *  switched on in v2 sees v1's recent actions. Since four-controls Run 3 the same entries also feed N1
+     *  (calendar-month total), so entries older than {@link #WITNESS_ENTRY_RETENTION_SECONDS} (32 days,
+     *  was 31 in Run 2) are evicted on the next ingest to the same bucket. IN MEMORY: a restart empties it
+     *  and every window and month total restarts at zero (under-counts, the unsafe direction). See README
+     *  Limits. {@link #ingest} is synchronized, so plain deques suffice. */
     private final Map<String, java.util.ArrayDeque<long[]>> rollingWindowEntries = new ConcurrentHashMap<>();
+
+    /** How long a witnessed-action entry is kept for N5 and N1 (four-controls Run 3): 32 days. The longest
+     *  N5 window is 31 days ({@link MandateRegistry#ROLLING_WINDOW_MAX_SECONDS}); a calendar month in a
+     *  zone with a daylight-saving change can last 31 days plus an hour, so 31 days is not enough for N1.
+     *  Keeping one day more does not change any N5 sum, which filters by its own window. */
+    static final long WITNESS_ENTRY_RETENTION_SECONDS = 32L * 86_400L;
     /** Approval ids already witnessed -> the acta that first used them (AV-2 single use). The key is
      *  SCOPED PER PRINCIPAL since 2026-09-17 20:25 (open item O5) - see {@link #approvalNamespaceKey}. */
     private final Map<String, String> approvalIdFirstUsedBy = new ConcurrentHashMap<>();
@@ -254,6 +261,24 @@ public final class ActaStore {
             }
         }
         return new long[] {total, count};
+    }
+
+    /**
+     * N1 month total (four-controls Run 3): over {@code entries} ({@code [receivedAtEpochSecond, amountMinor]}),
+     * the saturating sum (MR-5b) of the entries received at or before {@code nowEpochSecond} whose calendar
+     * month in {@code zone} equals the month of {@code nowEpochSecond} in {@code zone}. Package-visible so a
+     * test can fire it both ways directly.
+     */
+    static long monthTotal(Iterable<long[]> entries, long nowEpochSecond, java.time.ZoneId zone) {
+        java.time.YearMonth month = java.time.YearMonth.from(Instant.ofEpochSecond(nowEpochSecond).atZone(zone));
+        long total = 0L;
+        for (long[] entry : entries) {
+            if (entry[0] <= nowEpochSecond
+                    && month.equals(java.time.YearMonth.from(Instant.ofEpochSecond(entry[0]).atZone(zone)))) {
+                total = saturatingAdd(total, entry[1]);
+            }
+        }
+        return total;
     }
 
     /** The per-day cadence bucket key (MR-9 / MR-10): one bucket per normalised principal, per mandate,
@@ -622,12 +647,14 @@ public final class ActaStore {
         // total. Keyed by the notary clock (receivedAt), never occurredAt. Recorded, never refused.
         Long rollingWindowTotal = null;
         Integer rollingWindowCount = null;
+        // N1 (four-controls Run 3): the calendar-month total, from the same entries, including this action.
+        Long monthTotal = null;
         if (mandateOrNull != null) {
             java.util.ArrayDeque<long[]> entries = rollingWindowEntries.computeIfAbsent(
                     rollingBucketKey(mandateOrNull.principalId(), mandateOrNull.mandateId(), event.currency()),
                     key -> new java.util.ArrayDeque<>());
             long nowSecond = receivedAt.getEpochSecond();
-            long evictAtOrBefore = nowSecond - MandateRegistry.ROLLING_WINDOW_MAX_SECONDS;
+            long evictAtOrBefore = nowSecond - WITNESS_ENTRY_RETENTION_SECONDS;
             while (!entries.isEmpty() && entries.peekFirst()[0] <= evictAtOrBefore) {
                 entries.pollFirst();
             }
@@ -638,6 +665,9 @@ public final class ActaStore {
                 long[] sums = rollingWindowSums(entries, nowSecond, mandateOrNull.rollingWindowSeconds());
                 rollingWindowTotal = sums[0];
                 rollingWindowCount = (int) Math.min(sums[1], Integer.MAX_VALUE);
+            }
+            if (mandateOrNull.capTimeZone() != null) {
+                monthTotal = monthTotal(entries, nowSecond, java.time.ZoneId.of(mandateOrNull.capTimeZone()));
             }
         }
 
@@ -662,7 +692,7 @@ public final class ActaStore {
                 // intent it is supposed to corroborate. No rail adapter exists yet, so nothing here can
                 // produce NOTARY_FETCHED - stated in the README rather than implied by a constant.
                 ActaCanonical.EVIDENCE_SOURCE_CLIENT_SUPPLIED,
-                clientActionRef, counterpartyNewUnderMandate, rollingWindowTotal, rollingWindowCount);
+                clientActionRef, counterpartyNewUnderMandate, rollingWindowTotal, rollingWindowCount, monthTotal);
 
         // Register the ids as witnessed AFTER building, so this acta itself is the first user, and every
         // LATER one carrying the same id is refused. Registration happens whether or not this acta

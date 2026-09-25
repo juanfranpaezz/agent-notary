@@ -142,6 +142,11 @@ public final class ActaCanonical {
      *  snapshot declares a rolling window, so an N7-only v5 acta keeps its Run 1 bytes. */
     public static final String V5_ROLLING_WINDOW_TAIL_TAG = "v5-rolling-window";
 
+    /** Four-controls Run 3 (N1): tag of the calendar-month segment, appended to the v5 tail (after the
+     *  rolling-window segment, if any) ONLY when the snapshot declares a month cap, so N7-only and N5 v5
+     *  actas keep their Run 1 / Run 2 bytes. */
+    public static final String V5_MONTH_CAP_TAIL_TAG = "v5-month-cap";
+
     /** The acta salt is 256 bits, rendered as 64 lowercase hex characters. */
     public static final int ACTA_SALT_BYTES = 32;
 
@@ -231,7 +236,8 @@ public final class ActaCanonical {
                         record.signatureAlgorithm(), record.approvalFirstUse(), record.railTransactionFirstUse(),
                         record.actaSalt(), record.evidenceSource(), record.bodyErasedAt(),
                         record.clientActionRefOrNull()), record.counterpartyNewUnderMandate(),
-                record.rollingWindowTotalMinorIncludingThis(), record.rollingWindowCountIncludingThis());
+                record.rollingWindowTotalMinorIncludingThis(), record.rollingWindowCountIncludingThis(),
+                record.monthTotalMinorIncludingThis(), record.monthPeriodKey());
     }
 
     /** The v4 form (no control observation). Emits the v5 tail only if {@code attributes} declares v5. */
@@ -278,6 +284,27 @@ public final class ActaCanonical {
                                         SignedAttributes attributes, Boolean counterpartyNewUnderMandateOrNull,
                                         Long rollingWindowTotalMinorIncludingThisOrNull,
                                         Integer rollingWindowCountIncludingThisOrNull) {
+        return canonicalFacts(actaId, notaryTimestamp, railTimestampOrNull, mandate, event, railOrNull,
+                approvalOrNull, cumulativeDayTotalMinorIncludingThis, ledgerEffect, maxTimestampSkewSeconds,
+                attributes, counterpartyNewUnderMandateOrNull, rollingWindowTotalMinorIncludingThisOrNull,
+                rollingWindowCountIncludingThisOrNull, null, null);
+    }
+
+    /**
+     * The full form since four-controls Run 3 (N1, calendar month). Identical to the Run 2 form for every
+     * acta whose snapshot declares no month cap. When it declares one (v5 only), a further segment follows:
+     * {@link #V5_MONTH_CAP_TAIL_TAG}, the snapshot's {@code perMonthMaxMinor} and {@code capTimeZone}, then
+     * the notary-observed {@code monthTotalMinorIncludingThis} and {@code monthPeriodKey}.
+     */
+    public static String canonicalFacts(String actaId, Instant notaryTimestamp, Instant railTimestampOrNull,
+                                        MandateSnapshot mandate, ActionEventCore event, RailConfirmation railOrNull,
+                                        HumanApproval approvalOrNull, long cumulativeDayTotalMinorIncludingThis,
+                                        LedgerEffect ledgerEffect, long maxTimestampSkewSeconds,
+                                        SignedAttributes attributes, Boolean counterpartyNewUnderMandateOrNull,
+                                        Long rollingWindowTotalMinorIncludingThisOrNull,
+                                        Integer rollingWindowCountIncludingThisOrNull,
+                                        Long monthTotalMinorIncludingThisOrNull,
+                                        String monthPeriodKeyOrNull) {
         StringBuilder sb = new StringBuilder();
 
         // The salt goes FIRST (PRIVACY-DESIGN A1): everything after it is prefixed by 256 unguessable
@@ -373,6 +400,14 @@ public final class ActaCanonical {
                 field(sb, stringOrNull(mandate.rollingWindowMaxCount()));
                 field(sb, stringOrNull(rollingWindowTotalMinorIncludingThisOrNull));
                 field(sb, stringOrNull(rollingWindowCountIncludingThisOrNull));
+            }
+            // N1 segment (four-controls Run 3): only when the month cap is declared, so N7/N5 v5 bytes hold.
+            if (mandate.declaresMonthCap()) {
+                field(sb, V5_MONTH_CAP_TAIL_TAG);
+                field(sb, stringOrNull(mandate.perMonthMaxMinor()));
+                field(sb, mandate.capTimeZone());
+                field(sb, stringOrNull(monthTotalMinorIncludingThisOrNull));
+                field(sb, monthPeriodKeyOrNull);
             }
         }
 
@@ -482,20 +517,27 @@ public final class ActaCanonical {
         boolean rollingDeclared = snapshot != null && snapshot.declaresRollingWindow();
         boolean rollingTotalObserved = record.rollingWindowTotalMinorIncludingThis() != null;
         boolean rollingCountObserved = record.rollingWindowCountIncludingThis() != null;
-        boolean carriesObservation = n7Observed || rollingTotalObserved || rollingCountObserved;
+        // Run 3 (N1): the month cap carries its total and its period key, both or neither.
+        boolean monthDeclared = snapshot != null && snapshot.declaresMonthCap();
+        boolean monthTotalObserved = record.monthTotalMinorIncludingThis() != null;
+        boolean monthKeyObserved = record.monthPeriodKey() != null;
+        boolean carriesObservation = n7Observed || rollingTotalObserved || rollingCountObserved
+                || monthTotalObserved || monthKeyObserved;
         if (v4 && (snapshotDeclaresControl || carriesObservation)) {
             return "ACTA_FORMAT_UNSUPPORTED: this acta declares " + ACTA_FORMAT_VERSION + " but carries "
                     + "four-controls fields (newCounterpartyRequiresApproval / counterpartyNewUnderMandate / "
-                    + "rollingWindow*), "
+                    + "rollingWindow* / perMonthMaxMinor / capTimeZone / month*), "
                     + "which " + ACTA_FORMAT_VERSION + " never signs. Those bytes are covered by no hash and "
                     + "no signature, so the record is refused rather than re-hashed without them.";
         }
         boolean pairingHolds = n7Declared == n7Observed
-                && rollingDeclared == rollingTotalObserved && rollingDeclared == rollingCountObserved;
-        if (v5 && rollingDeclared && !pairingHolds) {
+                && rollingDeclared == rollingTotalObserved && rollingDeclared == rollingCountObserved
+                && monthDeclared == monthTotalObserved && monthDeclared == monthKeyObserved;
+        if (v5 && (rollingDeclared || monthDeclared) && !pairingHolds) {
             return "ACTA_FORMAT_UNSUPPORTED: this acta declares " + ACTA_FORMAT_VERSION_V5 + " but its control "
                     + "tail does not match its snapshot (a declared rolling window needs both "
                     + "rollingWindowTotalMinorIncludingThis and rollingWindowCountIncludingThis; a declared "
+                    + "month cap needs both monthTotalMinorIncludingThis and monthPeriodKey; a declared "
                     + "newCounterpartyRequiresApproval needs counterpartyNewUnderMandate; an undeclared control "
                     + "carries no observation). A " + ACTA_FORMAT_VERSION_V5 + " acta like that is not one this "
                     + "build ever emits.";

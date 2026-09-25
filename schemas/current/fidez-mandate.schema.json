@@ -25,7 +25,9 @@
   ],
   "dependentRequired": {
     "rollingWindowMaxMinor": ["rollingWindowSeconds"],
-    "rollingWindowMaxCount": ["rollingWindowSeconds"]
+    "rollingWindowMaxCount": ["rollingWindowSeconds"],
+    "perMonthMaxMinor": ["capTimeZone"],
+    "capTimeZone": ["perMonthMaxMinor"]
   },
   "if": { "required": ["rollingWindowSeconds"] },
   "then": {
@@ -49,6 +51,16 @@
       "minimum": 1,
       "maximum": 2147483647,
       "description": "Four-controls N5 (2026-09-25). OPTIONAL. Cap on the number of positive-amount actions witnessed for this principal, mandate id and currency in the rolling window, including the current action."
+    },
+    "perMonthMaxMinor": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Four-controls N1 tope por periodo, calendar month only (2026-09-25). OPTIONAL. Cap on the sum of the positive amounts (minor units, per currency) witnessed for this principal and mandate id whose notary receive time falls in the same calendar month, read in capTimeZone, as the current action, including it. Set together with capTimeZone; a cap without a zone, a zone without a cap or an unparseable zone is refused at registration with MANDATE_CAP_TIMEZONE_INVALID, a cap at or below zero with MANDATE_PER_MONTH_MAX_INVALID. A breach is recorded as MANDATE_RESPECTED FAIL PER_MONTH_MAX_EXCEEDED, never blocked."
+    },
+    "capTimeZone": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Four-controls N1 (2026-09-25). OPTIONAL, required with perMonthMaxMinor. A time-zone id java.time.ZoneId accepts (for example America/Argentina/Buenos_Aires or UTC); the calendar month of each action is read in this zone."
     },
     "newCounterpartyRequiresApproval": {
       "type": "boolean",

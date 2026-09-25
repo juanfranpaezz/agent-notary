@@ -16,8 +16,8 @@ the ledger; the result is signed and chained into an **acta** — a portable, of
 
 1. **Mandate registration** (`mandate` package) — register a mandate (principal, agent, validity
    window, per-transaction and per-day limits, allowed currencies, counterparty allow/deny lists, an
-   optional approval threshold, the optional new-counterparty rule N7 and the optional rolling
-   velocity window N5, both described below). Mandates are immutable; amending one creates a new linked version.
+   optional approval threshold, the optional new-counterparty rule N7, the optional rolling
+   velocity window N5 and the optional calendar-month cap N1, all described below). Mandates are immutable; amending one creates a new linked version.
 2. **Action ingest** (`ingest` package) — submit an action event after the fact (witness mode only:
    this never blocks a payment, it only records and judges it).
 3. **Double-entry ledger** (`ledger` package) — every witnessed action posts a debit and a credit in
@@ -408,10 +408,66 @@ twenty minutes. Splitting one large amount into pieces that each pass under a ca
 - **Refunds count.** A positive-amount `refund` counts toward the window like any action (day-bucket
   convention); the action type is declared by the client.
 - **Currency.** Caps are raw minor units per currency; an agent splitting across currencies is not summed.
-- **Memory.** The notary keeps one small entry per positive-amount action per bucket for up to 31 days,
-  for every mandate, whether or not it declares the window (so a window turned on by an amendment sees
+- **Memory.** The notary keeps one small entry per positive-amount action per bucket for up to 32 days
+  (31 before N1 existed; the extra day lets a calendar month with a daylight-saving hour fit), for every
+  mandate, whether or not it declares the window (so a window turned on by an amendment sees
   the earlier versions' recent actions).
 - **Not a gate.** It detects and records; stopping the second payment would need gate mode, a later phase.
+
+## Control N1: a cap per calendar month (since 2026-09-25)
+
+What operators say out loud is "per month". The per-day cap alone does not say it: USD 40,000 on each of
+three days of one month passes a USD 50,000 daily cap every time, although USD 120,000 left in a month
+whose budget is USD 100,000. N1 is that monthly budget. It is built for the calendar month only.
+
+- **How to turn it on.** Register (or amend) a mandate with `"perMonthMaxMinor"` (minor units) and
+  `"capTimeZone"` (a time-zone id that `java.time.ZoneId` accepts, for example
+  `America/Argentina/Buenos_Aires` or `UTC`). Both absent = off. Registration refuses (HTTP 400, nothing
+  registered) with `MANDATE_CAP_TIMEZONE_INVALID` a month cap without a zone, a zone `ZoneId` cannot
+  parse, or a zone without a month cap; and with `MANDATE_PER_MONTH_MAX_INVALID` a month cap at or below
+  zero. An amendment replaces the whole mandate.
+- **What the month is, exactly.** For the same principal (after `normalizeId`), the same `mandateId` (all
+  its versions) and the same currency: every positive-amount action this notary witnessed whose notary
+  receive time falls in the same calendar month, read in `capTimeZone`, as the current action, plus the
+  current one. So 02:00 UTC on 1 October counts into September for a Buenos Aires mandate (it is 23:00 on
+  30 September there). Keyed by the notary clock, never by the client's `occurredAt`. Actions that failed
+  a check still count (money that moved, moved). The total is read from the same in-memory entries as N5,
+  which are kept for every mandate, so a cap switched on by an amendment mid-month sees the earlier
+  versions' actions of that month. The month of every entry is read in the zone of the version in force
+  NOW: if an amendment changes the zone mid-month, the earlier actions are re-read in the new zone.
+- **What it records.** Checked inside `MANDATE_RESPECTED`, after the rolling-window codes: month total
+  over the cap -> FAIL `PER_MONTH_MAX_EXCEEDED`. The notary's own `monthTotalMinorIncludingThis` and
+  `monthPeriodKey` (for example `2026-09@America/Argentina/Buenos_Aires`: the month, `@`, the declared
+  zone) are recorded in the acta whatever the verdict. The sum saturates at the largest long instead of
+  wrapping.
+- **It records a FAIL verdict, it never blocks the payment.** Witness mode: the FAIL acta is signed,
+  appended, the ledger posts the amount, and the HTTP answer has the same status as a
+  `PER_DAY_MAX_EXCEEDED` acta. No new refusal of an action and no seventh rule.
+- **Acta format.** A mandate that declares the month cap makes the acta `agent-notary-acta/v5`. The v5
+  tail gains a segment tagged `v5-month-cap` (`perMonthMaxMinor`, `capTimeZone`, the total and the month
+  key) only when the cap is declared, so N7-only and N5 v5 actas keep exactly their bytes, and a
+  control-free acta is still `agent-notary-acta/v4`, byte for byte. The offline verifier and
+  `acta-verify-cli` re-derive the verdict from the recorded total; an edited total fails verification.
+
+### Limits of N1 (what the code does, stated plainly)
+
+- **Month only.** No week, no quarter, no custom period.
+- **Splitting across the month boundary evades it.** USD 80,000 on the last evening of September and USD
+  80,000 on the first hour of October each pass a USD 100,000 monthly cap. That is N5's job: declare a
+  rolling window as well and the second payment is recorded as `ROLLING_WINDOW_MAX_EXCEEDED`.
+- **It only sees the actions the client sends.** An agent that never reports a payment is not counted.
+- **A restart resets the month to zero.** The entries live in memory in `ActaStore`. A restart in the
+  middle of a month forgets the month so far (under-counts, the unsafe direction).
+- **The offline verifier trusts the recorded total and month key.** It does not re-count the month from
+  the chain, nor re-derive the key from the timestamp (the same trust class as the per-day total); both
+  values are under the hash and the signature.
+- **First failing clause wins.** An action that already fails an earlier clause (for example
+  `PER_DAY_MAX_EXCEEDED` or `ROLLING_WINDOW_MAX_EXCEEDED`) carries that code, not the month one; its month
+  total is still recorded.
+- **Refunds count.** A positive-amount `refund` counts toward the month like any action; the action type
+  is declared by the client.
+- **Currency.** Caps are raw minor units per currency; an agent splitting across currencies is not summed.
+- **Not a gate.** It detects and records; stopping the payment would need gate mode, a later phase.
 
 ## Limits (honest, beta-1)
 
@@ -455,7 +511,8 @@ twenty minutes. Splitting one large amount into pieces that each pass under a ca
   list is: mandateId, version, previousVersion, principalId, agentId, validFrom, validUntil,
   perTransactionMaxMinor, perDayMaxMinor, allowedCurrencies, counterpartyAllowList, counterpartyDenyList,
   approvalRequiredThresholdMinor, approverAllowList, openingBalanceMinor, createdAt,
-  newCounterpartyRequiresApproval, rollingWindowSeconds, rollingWindowMaxMinor, rollingWindowMaxCount). Since 2026-09-24
+  newCounterpartyRequiresApproval, rollingWindowSeconds, rollingWindowMaxMinor, rollingWindowMaxCount, perMonthMaxMinor,
+  capTimeZone). Since 2026-09-24
   `POST /api/mandates` needs the principal's own API key, so a caller registers mandates only for the
   principal its key is bound to; but an API key authenticates a CALLER, it does not sign a mandate, and
   whoever holds the principal's key (its agent included: there is one key tier per principal) can register

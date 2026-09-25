@@ -125,6 +125,35 @@ public final class ActaBuilder {
                                    Boolean counterpartyNewUnderMandateOrNull,
                                    Long rollingWindowTotalMinorIncludingThisOrNull,
                                    Integer rollingWindowCountIncludingThisOrNull) {
+        return build(actaId, notaryTimestamp, railTimestampOrNull, mandateOrNull, event, railOrNull, approvalOrNull,
+                cumulativeDayTotalMinorIncludingThis, ledgerEffect, maxTimestampSkewSeconds, previousHash, chainSeq,
+                signer, approvalFirstUse, railTransactionFirstUse, actaSalt, evidenceSource, clientActionRefOrNull,
+                counterpartyNewUnderMandateOrNull, rollingWindowTotalMinorIncludingThisOrNull,
+                rollingWindowCountIncludingThisOrNull, null);
+    }
+
+    /**
+     * The full form since four-controls Run 3 (N1 "tope por periodo", calendar month, dec-189, 2026-09-25).
+     *
+     * @param monthTotalMinorIncludingThisOrNull the notary's own saturating sum of the positive amounts it
+     *        witnessed for this principal, mandate id and currency whose receive time falls in the same
+     *        calendar month (in the snapshot's {@code capTimeZone}) as this action, INCLUDING this action.
+     *        Read and recorded ONLY when the snapshot declares a month cap. When declared and {@code null}
+     *        (a caller with no chain knowledge), this action alone is used: {@code max(amount, 0)}. The ingest
+     *        path always passes the real value. The month key recorded next to it is derived here from the
+     *        notary timestamp and the declared zone ({@link InvariantVerifier#monthPeriodKey}).
+     */
+    public static ActaRecord build(String actaId, Instant notaryTimestamp, Instant railTimestampOrNull,
+                                   MandateSnapshot mandateOrNull, ActionEventCore event,
+                                   RailConfirmation railOrNull, HumanApproval approvalOrNull,
+                                   long cumulativeDayTotalMinorIncludingThis, LedgerEffect ledgerEffect,
+                                   long maxTimestampSkewSeconds, String previousHash, long chainSeq,
+                                   NotarySigner signer, boolean approvalFirstUse, boolean railTransactionFirstUse,
+                                   String actaSalt, String evidenceSource, String clientActionRefOrNull,
+                                   Boolean counterpartyNewUnderMandateOrNull,
+                                   Long rollingWindowTotalMinorIncludingThisOrNull,
+                                   Integer rollingWindowCountIncludingThisOrNull,
+                                   Long monthTotalMinorIncludingThisOrNull) {
 
         // v5 iff the mandate declares a control; v4 (byte-identical to before) otherwise.
         boolean declaresControl = mandateOrNull != null && mandateOrNull.declaresAnyControl();
@@ -143,6 +172,14 @@ public final class ActaBuilder {
         Integer rollingWindowCount = !declaresRollingWindow ? null
                 : (rollingWindowCountIncludingThisOrNull != null ? rollingWindowCountIncludingThisOrNull
                         : Integer.valueOf(event.amountMinor() > 0 ? 1 : 0));
+        // Run 3 (N1): recorded only when the month cap is declared, so N7/N5 v5 bytes are unchanged.
+        boolean declaresMonthCap = mandateOrNull != null && mandateOrNull.declaresMonthCap();
+        Long monthTotal = !declaresMonthCap ? null
+                : (monthTotalMinorIncludingThisOrNull != null ? monthTotalMinorIncludingThisOrNull
+                        : Long.valueOf(Math.max(event.amountMinor(), 0L)));
+        String monthPeriodKey = !declaresMonthCap ? null
+                : InvariantVerifier.monthPeriodKey(ActaCanonical.toNotarySecond(notaryTimestamp),
+                        mandateOrNull.capTimeZone());
 
         // Invariant 3/4 need a non-null MandateSnapshot to evaluate their sub-rules; when the mandate is
         // unknown, mandateRespected() itself reports MANDATE_VERSION_UNKNOWN - but the hash still needs a
@@ -167,7 +204,8 @@ public final class ActaBuilder {
                         event.amountMinor()),
                 InvariantVerifier.noOverdraft(ledgerEffect.debitPostBalanceMinor(), ledgerEffect.creditPostBalanceMinor()),
                 InvariantVerifier.mandateRespected(mandateOrNull, event, cumulativeDayTotalMinorIncludingThis,
-                        notarySecond, maxTimestampSkewSeconds, ledgerEffect, rollingWindowTotal, rollingWindowCount),
+                        notarySecond, maxTimestampSkewSeconds, ledgerEffect, rollingWindowTotal, rollingWindowCount,
+                        monthTotal),
                 InvariantVerifier.approvalPresentWhenRequired(mandateOrNull, event, approvalOrNull, approvalFirstUse,
                         notarySecond, Boolean.TRUE.equals(counterpartyNewUnderMandate)),
                 railMatch,
@@ -190,7 +228,7 @@ public final class ActaBuilder {
         String facts = ActaCanonical.canonicalFacts(actaId, notarySecond, railSecond, mandateForFacts,
                 event, railOrNull, approvalOrNull, cumulativeDayTotalMinorIncludingThis, ledgerEffect,
                 maxTimestampSkewSeconds, attributes, counterpartyNewUnderMandate, rollingWindowTotal,
-                rollingWindowCount);
+                rollingWindowCount, monthTotal, monthPeriodKey);
         String coreHash = ActaCanonical.coreHash(facts);
 
         // PRIVACY-DESIGN change A2: the sealed hash commits to the DIGEST of the verdicts, not their text.
@@ -204,7 +242,7 @@ public final class ActaBuilder {
                 Base64.getEncoder().encodeToString(signature), signer.publicKeyBase64(), evidenceGrade, chainSeq,
                 actaFormatVersion, approvalFirstUse, railTransactionFirstUse,
                 actaSalt, evidenceSource, null, clientActionRefOrNull, counterpartyNewUnderMandate,
-                rollingWindowTotal, rollingWindowCount);
+                rollingWindowTotal, rollingWindowCount, monthTotal, monthPeriodKey);
     }
 
     private static MandateSnapshot absentMandateSnapshot(ActionEventCore event) {

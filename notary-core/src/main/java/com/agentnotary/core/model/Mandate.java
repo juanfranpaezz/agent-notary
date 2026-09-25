@@ -36,7 +36,11 @@ public record Mandate(
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
         Long rollingWindowMaxMinor,
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-        Integer rollingWindowMaxCount) {
+        Integer rollingWindowMaxCount,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Long perMonthMaxMinor,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        String capTimeZone) {
 
     /** N7 (four-controls Run 1): {@code false} is stored as {@code null} (OFF), see MandateSnapshot. */
     public Mandate {
@@ -53,6 +57,21 @@ public record Mandate(
                 perTransactionMaxMinor, perDayMaxMinor, allowedCurrencies, counterpartyAllowList,
                 counterpartyDenyList, approvalRequiredThresholdMinor, approverAllowList, openingBalanceMinor,
                 createdAt, null);
+    }
+
+    /** Arity of four-controls Run 2 (N7 + N5, 2026-09-25): declares no calendar-month cap (N1 off). */
+    public Mandate(String mandateId, int version, Integer previousVersion, String principalId, String agentId,
+                   Instant validFrom, Instant validUntil, long perTransactionMaxMinor, long perDayMaxMinor,
+                   Set<String> allowedCurrencies, Set<String> counterpartyAllowList,
+                   Set<String> counterpartyDenyList, Long approvalRequiredThresholdMinor,
+                   Set<String> approverAllowList, long openingBalanceMinor, Instant createdAt,
+                   Boolean newCounterpartyRequiresApproval, Long rollingWindowSeconds, Long rollingWindowMaxMinor,
+                   Integer rollingWindowMaxCount) {
+        this(mandateId, version, previousVersion, principalId, agentId, validFrom, validUntil,
+                perTransactionMaxMinor, perDayMaxMinor, allowedCurrencies, counterpartyAllowList,
+                counterpartyDenyList, approvalRequiredThresholdMinor, approverAllowList, openingBalanceMinor,
+                createdAt, newCounterpartyRequiresApproval, rollingWindowSeconds, rollingWindowMaxMinor,
+                rollingWindowMaxCount, null, null);
     }
 
     /** Arity of four-controls Run 1 (N7 only, 2026-09-25): declares no rolling window. */
@@ -85,6 +104,7 @@ public record Mandate(
         return new MandateSnapshot(mandateId, version, principalId, perTransactionMaxMinor, perDayMaxMinor,
                 allowedCurrencies, counterpartyAllowList, counterpartyDenyList,
                 approvalRequiredThresholdMinor, approverAllowList, validFrom, validUntil,
-                newCounterpartyRequiresApproval, rollingWindowSeconds, rollingWindowMaxMinor, rollingWindowMaxCount);
+                newCounterpartyRequiresApproval, rollingWindowSeconds, rollingWindowMaxMinor, rollingWindowMaxCount,
+                perMonthMaxMinor, capTimeZone);
     }
 }

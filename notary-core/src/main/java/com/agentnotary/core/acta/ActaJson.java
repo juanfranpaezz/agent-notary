@@ -102,13 +102,13 @@ public final class ActaJson {
         // Run 2 (N5): the same guard for the rolling-window keys, whose null values the parser also drops.
         String offendingKey = null;
         for (String key : java.util.List.of("counterpartyNewUnderMandate", "rollingWindowTotalMinorIncludingThis",
-                "rollingWindowCountIncludingThis")) {
+                "rollingWindowCountIncludingThis", "monthTotalMinorIncludingThis", "monthPeriodKey")) {
             if (offendingKey == null && document.has(key)) {
                 offendingKey = key;
             }
         }
         for (String key : java.util.List.of("newCounterpartyRequiresApproval", "rollingWindowSeconds",
-                "rollingWindowMaxMinor", "rollingWindowMaxCount")) {
+                "rollingWindowMaxMinor", "rollingWindowMaxCount", "perMonthMaxMinor", "capTimeZone")) {
             if (offendingKey == null && snapshot != null && snapshot.has(key)) {
                 offendingKey = "mandateSnapshot." + key;
             }

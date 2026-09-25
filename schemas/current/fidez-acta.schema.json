@@ -45,6 +45,16 @@
       "minimum": 0,
       "description": "Four-controls N5 (2026-09-25), agent-notary-acta/v5 only, paired with rollingWindowTotalMinorIncludingThis: the number of those actions, including this one."
     },
+    "monthTotalMinorIncludingThis": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Four-controls N1 (2026-09-25), agent-notary-acta/v5 only, present iff the mandate snapshot declares a month cap, inside the signed facts tail: the notary's own saturating sum of the positive amounts it witnessed for this principal, mandate id and currency whose receive time falls in the same calendar month (in the snapshot's capTimeZone) as this action, including it. Absent on v4 actas."
+    },
+    "monthPeriodKey": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}@.+$",
+      "description": "Four-controls N1 (2026-09-25), agent-notary-acta/v5 only, paired with monthTotalMinorIncludingThis: the calendar month of the notary receive time in capTimeZone, '@', the declared zone (for example 2026-09@America/Argentina/Buenos_Aires)."
+    },
     "counterpartyNewUnderMandate": {
       "type": "boolean",
       "description": "Four-controls N7 (2026-09-25), agent-notary-acta/v5 only, inside the signed facts tail: the notary's own observation that no earlier acta for this mandate id and principal naming this counterparty passed both MANDATE_RESPECTED and APPROVAL_VALID. Absent on v4 actas."
@@ -196,11 +206,15 @@
           "counterpartyNewUnderMandate": false,
           "rollingWindowTotalMinorIncludingThis": false,
           "rollingWindowCountIncludingThis": false,
+          "monthTotalMinorIncludingThis": false,
+          "monthPeriodKey": false,
           "mandateSnapshot": { "properties": {
             "newCounterpartyRequiresApproval": false,
             "rollingWindowSeconds": false,
             "rollingWindowMaxMinor": false,
-            "rollingWindowMaxCount": false
+            "rollingWindowMaxCount": false,
+            "perMonthMaxMinor": false,
+            "capTimeZone": false
           } }
         }
       }
@@ -215,11 +229,14 @@
         "$comment": "Four-controls Run 2 (N5): a v5 acta carries at least one control, and exactly the observation(s) of the controls its snapshot declares - N7: counterpartyNewUnderMandate with the snapshot flag true; N5: both rolling-window observations with the snapshot's rollingWindowSeconds.",
         "anyOf": [
           { "required": ["counterpartyNewUnderMandate"] },
-          { "required": ["rollingWindowTotalMinorIncludingThis", "rollingWindowCountIncludingThis"] }
+          { "required": ["rollingWindowTotalMinorIncludingThis", "rollingWindowCountIncludingThis"] },
+          { "required": ["monthTotalMinorIncludingThis", "monthPeriodKey"] }
         ],
         "dependentRequired": {
           "rollingWindowTotalMinorIncludingThis": ["rollingWindowCountIncludingThis"],
-          "rollingWindowCountIncludingThis": ["rollingWindowTotalMinorIncludingThis"]
+          "rollingWindowCountIncludingThis": ["rollingWindowTotalMinorIncludingThis"],
+          "monthTotalMinorIncludingThis": ["monthPeriodKey"],
+          "monthPeriodKey": ["monthTotalMinorIncludingThis"]
         },
         "allOf": [
           {
@@ -237,6 +254,15 @@
               "rollingWindowSeconds": false,
               "rollingWindowMaxMinor": false,
               "rollingWindowMaxCount": false
+            } } } }
+          },
+          {
+            "$comment": "Four-controls Run 3 (N1): both month observations iff the snapshot declares the month cap (perMonthMaxMinor with capTimeZone).",
+            "if": { "required": ["monthTotalMinorIncludingThis"] },
+            "then": { "properties": { "mandateSnapshot": { "required": ["perMonthMaxMinor", "capTimeZone"] } } },
+            "else": { "properties": { "mandateSnapshot": { "properties": {
+              "perMonthMaxMinor": false,
+              "capTimeZone": false
             } } } }
           }
         ]

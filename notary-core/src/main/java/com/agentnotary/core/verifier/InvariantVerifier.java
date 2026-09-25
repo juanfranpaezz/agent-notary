@@ -67,6 +67,22 @@ public final class InvariantVerifier {
      *  {@link #ROLLING_WINDOW_MAX_EXCEEDED}. Witness mode: recorded FAIL, never a refusal. */
     public static final String ROLLING_WINDOW_COUNT_EXCEEDED = "ROLLING_WINDOW_COUNT_EXCEEDED";
 
+    /** {@link #MANDATE_RESPECTED} sub-rule, N1 "tope por periodo", calendar month only (four-controls Run 3,
+     *  dec-189, 2026-09-25): the sum of the positive amounts this notary witnessed for the same normalised
+     *  principal, mandate id (any version) and currency, whose notary receive time falls in the same calendar
+     *  month as this action in the mandate's declared {@code capTimeZone}, including this action, exceeds
+     *  {@code perMonthMaxMinor}. Keyed by the notary clock, never the client's {@code occurredAt}. Checked
+     *  after the rolling-window codes. Witness mode: recorded FAIL, never a refusal. */
+    public static final String PER_MONTH_MAX_EXCEEDED = "PER_MONTH_MAX_EXCEEDED";
+
+    /** N1 month key recorded in the acta: the calendar month of {@code receivedAt} in {@code capTimeZone}, then
+     *  {@code @}, then the declared zone string as registered (for example
+     *  {@code 2026-09@America/Argentina/Buenos_Aires}). Throws {@link java.time.DateTimeException} for a zone
+     *  that registration would have refused. */
+    public static String monthPeriodKey(Instant receivedAt, String capTimeZone) {
+        return java.time.YearMonth.from(receivedAt.atZone(java.time.ZoneId.of(capTimeZone))) + "@" + capTimeZone;
+    }
+
     /**
      * The rule name a FRESHLY BUILT acta carries in place of {@link #CHAIN_CONTINUITY} (open item O8 of
      * the 2026-09-17 17:10 independent verification).
@@ -350,6 +366,27 @@ public final class InvariantVerifier {
                                            LedgerEffect ledgerEffectOrNull,
                                            Long rollingWindowTotalMinorIncludingThisOrNull,
                                            Integer rollingWindowCountIncludingThisOrNull) {
+        return mandateRespected(mandate, event, cumulativeDayTotalMinorIncludingThis, receivedAt,
+                maxTimestampSkewSeconds, ledgerEffectOrNull, rollingWindowTotalMinorIncludingThisOrNull,
+                rollingWindowCountIncludingThisOrNull, null);
+    }
+
+    /**
+     * Invariant 3 with N5 and N1 (four-controls Run 3, dec-189, 2026-09-25): every sub-rule of the Run 2
+     * form, in the same order, then {@link #PER_MONTH_MAX_EXCEEDED}, appended AFTER the rolling-window codes.
+     * The month check runs only when the snapshot declares a month cap and the observation is present (the
+     * notary's own, recorded in the v5 acta; the offline verifier passes the recorded value). A {@code null}
+     * observation skips the check - verdict-bearing callers always supply it when the cap is declared, and
+     * the offline verifier refuses a v5 acta whose month observation is missing before it gets here. The
+     * pass detail of every shape that declares no month cap is the Run 2 text, byte for byte.
+     */
+    public static Verdict mandateRespected(MandateSnapshot mandate, ActionEventCore event,
+                                           long cumulativeDayTotalMinorIncludingThis, Instant receivedAt,
+                                           long maxTimestampSkewSeconds,
+                                           LedgerEffect ledgerEffectOrNull,
+                                           Long rollingWindowTotalMinorIncludingThisOrNull,
+                                           Integer rollingWindowCountIncludingThisOrNull,
+                                           Long monthTotalMinorIncludingThisOrNull) {
         if (mandate == null) {
             return Verdict.fail(MANDATE_RESPECTED, "MANDATE_VERSION_UNKNOWN",
                     "MANDATE_VERSION_UNKNOWN: the referenced mandate id/version is not registered");
@@ -453,6 +490,23 @@ public final class InvariantVerifier {
                                 + "mandate and currency, including this action). Recorded, not blocked: "
                                 + "witness mode.");
             }
+        }
+        if (mandate.declaresMonthCap()) {
+            if (mandate.perMonthMaxMinor() != null && monthTotalMinorIncludingThisOrNull != null
+                    && monthTotalMinorIncludingThisOrNull > mandate.perMonthMaxMinor()) {
+                return Verdict.fail(MANDATE_RESPECTED, PER_MONTH_MAX_EXCEEDED,
+                        PER_MONTH_MAX_EXCEEDED + ": calendar-month total " + monthTotalMinorIncludingThisOrNull
+                                + " > limit " + mandate.perMonthMaxMinor() + " for the month of the notary receive "
+                                + "time in " + mandate.capTimeZone() + " (this principal, mandate and currency, "
+                                + "including this action). Recorded, not blocked: witness mode.");
+            }
+            return Verdict.pass(MANDATE_RESPECTED, "MANDATE_RESPECTED_OK",
+                    "amount, currency, counterparty, validity window, per-day cadence"
+                            + (mandate.declaresRollingWindow() ? ", rolling window" : "")
+                            + " and calendar-month total all within mandate " + mandate.mandateId() + " v"
+                            + mandate.version());
+        }
+        if (mandate.declaresRollingWindow()) {
             return Verdict.pass(MANDATE_RESPECTED, "MANDATE_RESPECTED_OK",
                     "amount, currency, counterparty, validity window, per-day cadence and rolling window all "
                             + "within mandate " + mandate.mandateId() + " v" + mandate.version());

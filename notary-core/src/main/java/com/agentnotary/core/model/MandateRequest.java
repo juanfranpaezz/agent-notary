@@ -32,7 +32,11 @@ public record MandateRequest(
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
         Long rollingWindowMaxMinor,
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-        Integer rollingWindowMaxCount) {
+        Integer rollingWindowMaxCount,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Long perMonthMaxMinor,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        String capTimeZone) {
 
     /** Arity before the four controls (2026-09-25): declares no control ({@code null} = N7 off). */
     public MandateRequest(String principalId, String agentId, Instant validFrom, Instant validUntil,
@@ -43,6 +47,19 @@ public record MandateRequest(
         this(principalId, agentId, validFrom, validUntil, perTransactionMaxMinor, perDayMaxMinor,
                 allowedCurrencies, counterpartyAllowList, counterpartyDenyList, approvalRequiredThresholdMinor,
                 approverAllowList, openingBalanceMinor, null);
+    }
+
+    /** Arity of four-controls Run 2 (N7 + N5, 2026-09-25): declares no calendar-month cap (N1 off). */
+    public MandateRequest(String principalId, String agentId, Instant validFrom, Instant validUntil,
+                          long perTransactionMaxMinor, long perDayMaxMinor, Set<String> allowedCurrencies,
+                          Set<String> counterpartyAllowList, Set<String> counterpartyDenyList,
+                          Long approvalRequiredThresholdMinor, Set<String> approverAllowList,
+                          long openingBalanceMinor, Boolean newCounterpartyRequiresApproval,
+                          Long rollingWindowSeconds, Long rollingWindowMaxMinor, Integer rollingWindowMaxCount) {
+        this(principalId, agentId, validFrom, validUntil, perTransactionMaxMinor, perDayMaxMinor,
+                allowedCurrencies, counterpartyAllowList, counterpartyDenyList, approvalRequiredThresholdMinor,
+                approverAllowList, openingBalanceMinor, newCounterpartyRequiresApproval, rollingWindowSeconds,
+                rollingWindowMaxMinor, rollingWindowMaxCount, null, null);
     }
 
     /** Arity of four-controls Run 1 (N7 only, 2026-09-25): declares no rolling window (N5 off). */

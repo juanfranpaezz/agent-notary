@@ -49,7 +49,11 @@ public record MandateSnapshot(
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
         Long rollingWindowMaxMinor,
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-        Integer rollingWindowMaxCount) {
+        Integer rollingWindowMaxCount,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Long perMonthMaxMinor,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        String capTimeZone) {
 
     /** N7 "destinatario nuevo" (four-controls Run 1, dec-189, 2026-09-25): {@code true} means a first
      *  payment to a counterparty never seen under this mandate needs a human approval. {@code false} and
@@ -71,6 +75,19 @@ public record MandateSnapshot(
                 validFrom, validUntil, null);
     }
 
+    /** Arity of four-controls Run 2 (N7 + N5, 2026-09-25): declares no calendar-month cap (N1 off). */
+    public MandateSnapshot(String mandateId, int version, String principalId, long perTransactionMaxMinor,
+                           long perDayMaxMinor, Set<String> allowedCurrencies, Set<String> counterpartyAllowList,
+                           Set<String> counterpartyDenyList, Long approvalRequiredThresholdMinor,
+                           Set<String> approverAllowList, Instant validFrom, Instant validUntil,
+                           Boolean newCounterpartyRequiresApproval, Long rollingWindowSeconds,
+                           Long rollingWindowMaxMinor, Integer rollingWindowMaxCount) {
+        this(mandateId, version, principalId, perTransactionMaxMinor, perDayMaxMinor, allowedCurrencies,
+                counterpartyAllowList, counterpartyDenyList, approvalRequiredThresholdMinor, approverAllowList,
+                validFrom, validUntil, newCounterpartyRequiresApproval, rollingWindowSeconds, rollingWindowMaxMinor,
+                rollingWindowMaxCount, null, null);
+    }
+
     /** Arity of four-controls Run 1 (N7 only, 2026-09-25): declares no rolling window. */
     public MandateSnapshot(String mandateId, int version, String principalId, long perTransactionMaxMinor,
                            long perDayMaxMinor, Set<String> allowedCurrencies, Set<String> counterpartyAllowList,
@@ -87,7 +104,7 @@ public record MandateSnapshot(
      *  ({@code newCounterpartyRequiresApproval}, Run 1) or N5 (any rolling-window field, Run 2). Not a
      *  JSON property (not a bean-style name). */
     public boolean declaresAnyControl() {
-        return newCounterpartyRequiresApproval != null || declaresRollingWindow();
+        return newCounterpartyRequiresApproval != null || declaresRollingWindow() || declaresMonthCap();
     }
 
     /** N5 "tope movil de velocidad" (four-controls Run 2, dec-189, 2026-09-25): {@code true} iff any of
@@ -97,5 +114,15 @@ public record MandateSnapshot(
      *  on. A breach is RECORDED as MANDATE_RESPECTED FAIL, never blocked. Not a JSON property. */
     public boolean declaresRollingWindow() {
         return rollingWindowSeconds != null || rollingWindowMaxMinor != null || rollingWindowMaxCount != null;
+    }
+
+    /** N1 "tope por periodo", calendar month only (four-controls Run 3, dec-189, 2026-09-25): {@code true} iff
+     *  {@code perMonthMaxMinor} or {@code capTimeZone} is set. Registration ({@code MandateRegistry}) refuses
+     *  every combination except "a positive month cap plus a {@code ZoneId}-parseable zone", so on a
+     *  registered mandate this means the month cap is on. The month is the calendar month of the notary
+     *  receive time in {@code capTimeZone}. A breach is RECORDED as MANDATE_RESPECTED FAIL
+     *  PER_MONTH_MAX_EXCEEDED, never blocked. Not a JSON property. */
+    public boolean declaresMonthCap() {
+        return perMonthMaxMinor != null || capTimeZone != null;
     }
 }

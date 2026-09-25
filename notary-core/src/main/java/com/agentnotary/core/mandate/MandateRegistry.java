@@ -111,12 +111,55 @@ public final class MandateRegistry {
                     + ". Nothing was registered.");
         }
     }
+
+    /** Registration refusal code for a malformed N1 calendar-month cap zone (four-controls Run 3, dec-189): a
+     *  month cap without {@code capTimeZone}, a zone {@link java.time.ZoneId#of} cannot parse, or a zone with
+     *  no month cap. Input validation of the mandate, NOT a refusal of any payment: witness mode is untouched. */
+    public static final String MANDATE_CAP_TIMEZONE_INVALID = "MANDATE_CAP_TIMEZONE_INVALID";
+
+    /** Registration refusal code for an N1 month cap at or below zero (four-controls Run 3). Not named in the
+     *  plan manifest; added in-run to mirror Run 2's refusal of a non-positive rolling-window cap. */
+    public static final String MANDATE_PER_MONTH_MAX_INVALID = "MANDATE_PER_MONTH_MAX_INVALID";
+
+    /**
+     * N1 registration check (four-controls Run 3). {@code perMonthMaxMinor} and {@code capTimeZone} both
+     * absent = control off. Otherwise both must be present, the zone must parse with
+     * {@link java.time.ZoneId#of} ({@link #MANDATE_CAP_TIMEZONE_INVALID}), and the cap must be positive
+     * ({@link #MANDATE_PER_MONTH_MAX_INVALID}).
+     */
+    static void requireValidMonthCap(MandateRequest request) {
+        Long maxMinor = request.perMonthMaxMinor();
+        String zone = request.capTimeZone();
+        if (maxMinor == null && zone == null) {
+            return;
+        }
+        if (zone == null) {
+            throw new IllegalArgumentException(MANDATE_CAP_TIMEZONE_INVALID + ": perMonthMaxMinor is set but "
+                    + "capTimeZone is absent; a calendar month needs a declared time zone. Nothing was registered.");
+        }
+        try {
+            java.time.ZoneId.of(zone);
+        } catch (java.time.DateTimeException e) {
+            throw new IllegalArgumentException(MANDATE_CAP_TIMEZONE_INVALID + ": capTimeZone is not a time-zone "
+                    + "id java.time.ZoneId accepts (for example America/Argentina/Buenos_Aires or UTC). "
+                    + "Nothing was registered.");
+        }
+        if (maxMinor == null) {
+            throw new IllegalArgumentException(MANDATE_CAP_TIMEZONE_INVALID + ": capTimeZone is set but "
+                    + "perMonthMaxMinor is absent; a zone without a calendar cap does nothing. Nothing was registered.");
+        }
+        if (maxMinor <= 0) {
+            throw new IllegalArgumentException(MANDATE_PER_MONTH_MAX_INVALID + ": perMonthMaxMinor must be "
+                    + "positive (got " + maxMinor + "). Nothing was registered.");
+        }
+    }
     private final SecureRandom random = new SecureRandom();
 
     /** Registers a brand-new mandate, version 1. A {@code null} {@code validFrom} means "effective at the
      *  registration instant". */
     public synchronized Mandate register(MandateRequest request) {
         requireValidRollingWindow(request);
+        requireValidMonthCap(request);
         String mandateId = newOpaqueId();
         Instant registeredAt = Instant.now();
         Instant validFrom = request.validFrom() != null ? request.validFrom() : registeredAt;
@@ -125,7 +168,8 @@ public final class MandateRegistry {
                 copyOf(request.allowedCurrencies()), copyOf(request.counterpartyAllowList()),
                 copyOf(request.counterpartyDenyList()), request.approvalRequiredThresholdMinor(),
                 copyOf(request.approverAllowList()), request.openingBalanceMinor(), registeredAt, request.newCounterpartyRequiresApproval(),
-                request.rollingWindowSeconds(), request.rollingWindowMaxMinor(), request.rollingWindowMaxCount());
+                request.rollingWindowSeconds(), request.rollingWindowMaxMinor(), request.rollingWindowMaxCount(),
+                request.perMonthMaxMinor(), request.capTimeZone());
         versionsById.put(mandateId, new CopyOnWriteArrayList<>(List.of(mandate)));
         return mandate;
     }
@@ -145,6 +189,7 @@ public final class MandateRegistry {
             throw new NoSuchElementException("No mandate registered with id " + mandateId);
         }
         requireValidRollingWindow(request);
+        requireValidMonthCap(request);
         int previousIndex = versions.size() - 1;
         Mandate previous = versions.get(previousIndex);
         Instant amendedAt = Instant.now();
@@ -165,7 +210,8 @@ public final class MandateRegistry {
                 previous.counterpartyAllowList(), previous.counterpartyDenyList(),
                 previous.approvalRequiredThresholdMinor(), previous.approverAllowList(),
                 previous.openingBalanceMinor(), previous.createdAt(), previous.newCounterpartyRequiresApproval(),
-                previous.rollingWindowSeconds(), previous.rollingWindowMaxMinor(), previous.rollingWindowMaxCount());
+                previous.rollingWindowSeconds(), previous.rollingWindowMaxMinor(), previous.rollingWindowMaxCount(),
+                previous.perMonthMaxMinor(), previous.capTimeZone());
         versions.set(previousIndex, closedPrevious);
 
         Mandate next = new Mandate(mandateId, previous.version() + 1, previous.version(), request.principalId(),
@@ -174,7 +220,8 @@ public final class MandateRegistry {
                 copyOf(request.counterpartyAllowList()), copyOf(request.counterpartyDenyList()),
                 request.approvalRequiredThresholdMinor(), copyOf(request.approverAllowList()),
                 request.openingBalanceMinor(), amendedAt, request.newCounterpartyRequiresApproval(),
-                request.rollingWindowSeconds(), request.rollingWindowMaxMinor(), request.rollingWindowMaxCount());
+                request.rollingWindowSeconds(), request.rollingWindowMaxMinor(), request.rollingWindowMaxCount(),
+                request.perMonthMaxMinor(), request.capTimeZone());
         versions.add(next);
         return next;
     }
