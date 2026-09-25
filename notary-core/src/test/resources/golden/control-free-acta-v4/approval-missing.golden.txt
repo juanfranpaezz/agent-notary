@@ -1,0 +1,107 @@
+FORMAT
+agent-notary-acta/v4
+FACTS
+64:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a117:acta-golden-nappr20:2026-09-25T15:00:00Z~14:mandate-golden1:116:principal-golden7:10000007:15000001:13:USD1:18:seller-a1:114:seller-blocked6:2000001:110:approver-120:2026-09-01T00:00:00Z20:2026-12-31T00:00:00Z7:payment8:seller-a6:5000003:USD10:rail-ref-113:intent-hash-120:2026-09-25T14:59:30Z~~~~~~~~~~~~~~6:5000009:principal16:principal-golden3:USD12:counterparty8:seller-a3:USD7:50000007:45000001:06:5000005:8640020:agent-notary-acta/v48:DECLARED2:119:ML-DSA-654:true4:true15:CLIENT_SUPPLIED~~
+VERDICTS
+1:614:APPROVAL_VALID4:FAIL16:APPROVAL_MISSING96:APPROVAL_MISSING: amount 500000 requires human approval (threshold 200000) but none was supplied27:CHAIN_CONTINUITY_UNVERIFIED4:PASS22:UNVERIFIED_AT_CREATION356:UNVERIFIED_AT_CREATION: this record declares previousHash b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2, but at sealing time there is no independent source to check it against, so NO chain check was performed here. Verify the link with ChainAuditor.audit (server-side, whole log) or by passing the preceding acta to the offline verifier.17:MANDATE_RESPECTED4:PASS20:MANDATE_RESPECTED_OK104:amount, currency, counterparty, validity window and per-day cadence all within mandate mandate-golden v118:MONEY_CONSERVATION4:PASS15:MONEY_CONSERVED60:debit total == credit total == the declared amount == 50000012:NO_OVERDRAFT4:PASS15:NO_OVERDRAFT_OK67:debit post-balance 4500000 and credit post-balance 500000 both >= 010:RAIL_MATCH4:PASS24:RAIL_CONFIRMATION_ABSENT59:no rail confirmation supplied yet (evidence grade DECLARED)
+SEALED
+a7e4e375bb8634c27560190daabde66b70fac2cac2cbd75a12315c54779eecb6
+SIGNATURE_MESSAGE
+agent-notary:acta:v4:a7e4e375bb8634c27560190daabde66b70fac2cac2cbd75a12315c54779eecb6
+SIGNATURE
+N2IyOGMxODQ0M2I1ZTRjZGY2OGYzNjljMjNkNTRjODhjMDFkYmJkYzRhNjkyZWYyZmJkNzY0ZjI0NDljNzg1Ng==
+JSON
+{
+  "actaId" : "acta-golden-nappr",
+  "notaryTimestamp" : "2026-09-25T15:00:00Z",
+  "railTimestampOrNull" : null,
+  "mandateSnapshot" : {
+    "mandateId" : "mandate-golden",
+    "version" : 1,
+    "principalId" : "principal-golden",
+    "perTransactionMaxMinor" : 1000000,
+    "perDayMaxMinor" : 1500000,
+    "allowedCurrencies" : [ "USD" ],
+    "counterpartyAllowList" : [ "seller-a" ],
+    "counterpartyDenyList" : [ "seller-blocked" ],
+    "approvalRequiredThresholdMinor" : 200000,
+    "approverAllowList" : [ "approver-1" ],
+    "validFrom" : "2026-09-01T00:00:00Z",
+    "validUntil" : "2026-12-31T00:00:00Z"
+  },
+  "event" : {
+    "actionType" : "payment",
+    "counterpartyId" : "seller-a",
+    "amountMinor" : 500000,
+    "currency" : "USD",
+    "railReference" : "rail-ref-1",
+    "agentIntentHash" : "intent-hash-1",
+    "occurredAt" : "2026-09-25T14:59:30Z"
+  },
+  "railConfirmationOrNull" : null,
+  "approvalOrNull" : null,
+  "cumulativeDayTotalMinorIncludingThis" : 500000,
+  "ledgerEffect" : {
+    "debitAccountRef" : {
+      "scope" : "principal",
+      "idRef" : "principal-golden",
+      "currency" : "USD"
+    },
+    "creditAccountRef" : {
+      "scope" : "counterparty",
+      "idRef" : "seller-a",
+      "currency" : "USD"
+    },
+    "debitPreBalanceMinor" : 5000000,
+    "debitPostBalanceMinor" : 4500000,
+    "creditPreBalanceMinor" : 0,
+    "creditPostBalanceMinor" : 500000
+  },
+  "maxTimestampSkewSeconds" : 86400,
+  "verdicts" : [ {
+    "rule" : "MONEY_CONSERVATION",
+    "pass" : true,
+    "code" : "MONEY_CONSERVED",
+    "detail" : "debit total == credit total == the declared amount == 500000"
+  }, {
+    "rule" : "NO_OVERDRAFT",
+    "pass" : true,
+    "code" : "NO_OVERDRAFT_OK",
+    "detail" : "debit post-balance 4500000 and credit post-balance 500000 both >= 0"
+  }, {
+    "rule" : "MANDATE_RESPECTED",
+    "pass" : true,
+    "code" : "MANDATE_RESPECTED_OK",
+    "detail" : "amount, currency, counterparty, validity window and per-day cadence all within mandate mandate-golden v1"
+  }, {
+    "rule" : "APPROVAL_VALID",
+    "pass" : false,
+    "code" : "APPROVAL_MISSING",
+    "detail" : "APPROVAL_MISSING: amount 500000 requires human approval (threshold 200000) but none was supplied"
+  }, {
+    "rule" : "RAIL_MATCH",
+    "pass" : true,
+    "code" : "RAIL_CONFIRMATION_ABSENT",
+    "detail" : "no rail confirmation supplied yet (evidence grade DECLARED)"
+  }, {
+    "rule" : "CHAIN_CONTINUITY_UNVERIFIED",
+    "pass" : true,
+    "code" : "UNVERIFIED_AT_CREATION",
+    "detail" : "UNVERIFIED_AT_CREATION: this record declares previousHash b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2, but at sealing time there is no independent source to check it against, so NO chain check was performed here. Verify the link with ChainAuditor.audit (server-side, whole log) or by passing the preceding acta to the offline verifier."
+  } ],
+  "previousHash" : "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+  "coreHash" : "858d9b81d07c61dcc39102ad8a6c44d7384089ec6c701ff2fd8f64ce908264ae",
+  "hash" : "a7e4e375bb8634c27560190daabde66b70fac2cac2cbd75a12315c54779eecb6",
+  "signatureAlgorithm" : "ML-DSA-65",
+  "signatureBase64" : "N2IyOGMxODQ0M2I1ZTRjZGY2OGYzNjljMjNkNTRjODhjMDFkYmJkYzRhNjkyZWYyZmJkNzY0ZjI0NDljNzg1Ng==",
+  "notaryPublicKeyBase64" : "RklYRUQtVEVTVC1QVUJMSUMtS0VZ",
+  "evidenceGrade" : "DECLARED",
+  "chainSeq" : 11,
+  "actaFormatVersion" : "agent-notary-acta/v4",
+  "approvalFirstUse" : true,
+  "railTransactionFirstUse" : true,
+  "actaSalt" : "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+  "evidenceSource" : "CLIENT_SUPPLIED",
+  "bodyErasedAt" : null,
+  "clientActionRefOrNull" : null
+}
