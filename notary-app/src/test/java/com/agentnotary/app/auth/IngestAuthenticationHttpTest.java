@@ -37,7 +37,7 @@ class IngestAuthenticationHttpTest {
 
     private static final String A = "auth-corp-a";
     private static final String B = "auth-corp-b";
-    private static final Pattern MANDATE_ID = Pattern.compile("\"mandateId\":\"mandate-(\\d+)\"");
+    private static final Pattern MANDATE_ID = Pattern.compile("\"mandateId\":\"(mandate-[0-9a-f]+)\"");
     private static final ObjectMapper JSON = new ObjectMapper();
 
     @TempDir
@@ -100,12 +100,12 @@ class IngestAuthenticationHttpTest {
         assertEquals(201, r.statusCode(), r.body());
         Matcher m = MANDATE_ID.matcher(r.body());
         assertTrue(m.find(), r.body());
-        return "mandate-" + m.group(1);
+        return m.group(1);
     }
 
-    private long sequenceOf(String mandateId) {
-        return Long.parseLong(mandateId.substring("mandate-".length()));
-    }
+    /** Round 5 (2026-09-25): ids are opaque, so "nothing registered" is read from the registry's own count. */
+    @Autowired
+    private com.agentnotary.core.mandate.MandateRegistry mandateRegistry;
 
     /** Round 2 (2026-09-24): GET /api/actas is now scoped to the caller's principal, so the GLOBAL count this
      *  helper always meant is read from the store itself (same number the open endpoint used to return). */
@@ -130,9 +130,12 @@ class IngestAuthenticationHttpTest {
 
     @Test
     void noCredential_onMandateCreation_is401_andNothingIsRegistered() throws Exception {
-        long before = sequenceOf(registerAs(A));
+        registerAs(A);
+        int before = mandateRegistry.registeredCount();
         assertUnauthenticated(post("/api/mandates", mandate("made-up-vendor"), null));
-        assertEquals(before + 1, sequenceOf(registerAs(A)), "the refused request must not register a mandate");
+        assertEquals(before, mandateRegistry.registeredCount(), "the refused request must not register a mandate");
+        registerAs(A);
+        assertEquals(before + 1, mandateRegistry.registeredCount(), "control: a well-formed request registers one");
     }
 
     @Test
@@ -186,11 +189,14 @@ class IngestAuthenticationHttpTest {
 
     @Test
     void aMandateForA_createdWithBsKey_is403_andNothingIsRegistered() throws Exception {
-        long before = sequenceOf(registerAs(A));
+        registerAs(A);
+        int before = mandateRegistry.registeredCount();
         HttpResponse<String> r = post("/api/mandates", mandate(A), bearer(B));
         assertEquals(403, r.statusCode(), r.body());
         assertTrue(r.body().contains("PRINCIPAL_NOT_BOUND_TO_API_KEY"), r.body());
-        assertEquals(before + 1, sequenceOf(registerAs(A)));
+        assertEquals(before, mandateRegistry.registeredCount(), "the refused request must not register a mandate");
+        registerAs(A);
+        assertEquals(before + 1, mandateRegistry.registeredCount(), "control: a well-formed request registers one");
     }
 
     @Test

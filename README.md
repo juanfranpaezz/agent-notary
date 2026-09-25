@@ -430,15 +430,22 @@ including through the packaged `acta-verify.jar`.
   (for an action or an amendment: `MANDATE_NOT_FOUND`, byte-identical, same headers), and nothing is posted,
   amended or reserved. So the status and body of a read or a write add nothing about whether an id exists
   (until round 3 an action on another principal's mandate answered `403`, and until the round-3 gate fix an
-  amendment did too). **Known residual (disclosed 2026-09-25): mandate ids come from ONE global counter**
-  (`mandate-1`, `mandate-2`, ... shared by all principals), so the id a key holder gets back when it
-  registers a mandate tells it how many ids have been ISSUED so far, which is an UPPER BOUND on the number
-  of registrations, not a count: a registration that fails after the counter has moved still uses up an id
-  (measured for a `null` list entry, which answered 500 until the round-4 fix and is now refused `400` before
-  the counter; other such failures were not exercised). It also tells it that every lower id was issued, NOT
-  that it exists or belongs to anyone (measured: after A registered `mandate-1`..`mandate-3`, B's first
-  registration returned `mandate-4`). The equal-404
-  rule does not hide that. Opaque or random ids are the fix under consideration; not built. Response TIMING (measured by the verifier on
+  amendment did too). **Mandate ids are OPAQUE since round 5 (2026-09-25, S65b):** each id is 128 random bits from
+  `SecureRandom`, rendered `mandate-<32 lowercase hex>`. Until round 4 they came from ONE global counter
+  (`mandate-1`, `mandate-2`, ... shared by all principals), so the id a key holder got back revealed how many ids
+  had been issued to everybody (an upper bound on registrations) and made every lower id guessable; the equal-404
+  rule hid whether a guess existed, not the count (measured then: after A registered `mandate-1`..`mandate-3`, B's
+  first registration returned `mandate-4`). A random id reveals neither: a guess hits a registered id with
+  probability 2^-128, and consecutive registrations carry no order (`MandateRegistryOpaqueIdTest`: 1,000 ids, all
+  distinct, none numeric, 400-600 ascending consecutive pairs where a counter gives 999; a guess derived from a
+  caller's own id answers byte-for-byte like a missing id, `ReadAuthorizationHttpTest`). Wire shape: the field is
+  still a string with the `mandate-` prefix; no schema puts a pattern on it; the SDK and both demo scripts read it
+  back opaquely. **No migration:** the store is in-memory (see "In-memory store" above), so no id exists on disk
+  in the old shape; a client that had parsed the number (none in this repo) must stop. A refused registration
+  registers nothing, checked against the registry's own count rather than the id: a `null` entry in EACH of the four
+  lists (`allowedCurrencies`, `counterpartyAllowList`, `counterpartyDenyList`, `approverAllowList`), at registration
+  and at amendment, answers `400 INGEST_FIELD_MALFORMED` naming the list (`MandateNullListEntryRefusalHttpTest`,
+  round 5; round 4 had covered two lists). Other failure modes after validation were not exercised. Response TIMING (measured by the verifier on
   25-09-2026, median of 30 requests per case, loopback): amend, another principal's mandate vs a missing id,
   +10 µs; actions, +124 µs; both inside the noise between two MISSING ids (-195 µs and -125 µs). So no timing
   leak is detectable at that sample size; differences of that order (up to about 200 µs, the swing between the two missing-id arms) cannot be excluded at n=30 (the action route
@@ -458,11 +465,17 @@ including through the packaged `acta-verify.jar`.
   `server.tomcat.accesslog.enabled=true` and `server.tomcat.accesslog.pattern` prints the `Authorization`
   header (`%{Authorization}i`, header name in any case), naming `server.tomcat.accesslog.pattern`; before, the
   notary started and wrote the key into the access-log file (1 hit per authenticated request, measured). The
-  access log off (the default) is allowed. The `common`/`combined` patterns are allowed too, because neither
-  has such an element (checked by the guard's own test), BUT with the access log on they write the query
-  string to disk: both contain `%r` (the request line), and any pattern containing `%r` or `%q` does the
-  same. So an API key a client wrongly puts in the URL is refused `401` and still lands in the access-log
-  file (1 hit per request, measured 2026-09-25). The guard does not refuse `%r` or `%q`; send the key only in
+  access log off (the default) is allowed. **Since round 5 (2026-09-25, S65b) it also refuses any pattern that writes the
+  request line or the query string** - `%r` (the request line carries the query string) or `%q` - including the
+  named patterns `common` (Spring Boot's default) and `combined`, which both contain `%r`; the refusal names
+  `server.tomcat.accesslog.pattern` and the element. Why: an API key a client wrongly puts in the URL is refused
+  `401` and, until this round, still landed in the access-log file (1 hit per request, measured 2026-09-25). So
+  `server.tomcat.accesslog.enabled=true` alone now refuses to start (`theAccessLogWithItsDefaultPatternRefusesToStart`);
+  to keep an access log, print the path without its query string, e.g. `%h %l %u %t "%m %U" %s %b` (`%U` is the
+  path, `%m` the method; tested to start and serve, `theAccessLogWithAPathOnlyPatternStarts`). A `%{name}r`
+  request-attribute element is not the request line and is allowed. Each of the four logging settings above has a
+  does-not-fire twin since round 5 (the same setting at its safe value starts and serves an authenticated request
+  with 0 key hits in the log), so the guard is shown to read the value, not the presence. Send the key only in
   the `Authorization` header. It runs once, at start-up, right after the logging system is
   configured and before the web server exists; this build ships no endpoint that changes a log level at
   runtime, and a level lowered inside the running process by other means is not re-checked.

@@ -1,6 +1,8 @@
 package com.agentnotary.app.ingest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.agentnotary.app.acta.ActaStore;
@@ -36,7 +38,7 @@ class UnknownMandateActionHttpTest {
 
     private static final String A = "unknown-mandate-corp-a";
     private static final String B = "unknown-mandate-corp-b";
-    private static final Pattern MANDATE_ID = Pattern.compile("\"mandateId\":\"mandate-(\\d+)\"");
+    private static final Pattern MANDATE_ID = Pattern.compile("\"mandateId\":\"(mandate-[0-9a-f]+)\"");
 
     @TempDir
     static Path keyDir;
@@ -80,31 +82,35 @@ class UnknownMandateActionHttpTest {
                 + "\",\"occurredAt\":\"" + Instant.now() + "\",\"clientActionRef\":\"" + clientActionRef + "\"}";
     }
 
-    private long register(String principal) throws Exception {
+    private String register(String principal) throws Exception {
         HttpResponse<String> r = post("/api/mandates", mandate(principal), principal);
         assertEquals(201, r.statusCode(), r.body());
         Matcher m = MANDATE_ID.matcher(r.body());
         assertTrue(m.find(), r.body());
-        return Long.parseLong(m.group(1));
+        return m.group(1);
     }
 
+    /** Round 5 (2026-09-25): mandate ids are opaque, so B can no longer compute A's NEXT id and pre-claim a ref on
+     *  it (the round-3 form of this test). What B can still do is name an id that does not exist together with a ref
+     *  and hope the ref gets reserved; it is not - the refusal posts nothing and reserves nothing. */
     @Test
-    void anotherPrincipalCannotPreClaimARefOnTheNextMandateId() throws Exception {
-        long current = register(A);
-        String next = "mandate-" + (current + 1);
+    void aRefusedActionOnAnUnknownMandateIdReservesNothingForItsRef() throws Exception {
+        String unknown = "mandate-" + "0".repeat(32);
         String ref = "preclaim-" + UUID.randomUUID();
         int actasBefore = actaStore.all().size();
 
-        HttpResponse<String> preClaim = post("/api/actions", action(next, ref), B);
+        HttpResponse<String> preClaim = post("/api/actions", action(unknown, ref), B);
         assertEquals(404, preClaim.statusCode(), "an action on a mandate id that does not exist must be refused: "
                 + preClaim.body());
         assertTrue(preClaim.body().contains("\"code\":\"MANDATE_NOT_FOUND\""), preClaim.body());
         assertEquals(actasBefore, actaStore.all().size(), "a refused action must produce no acta");
 
-        assertEquals(current + 1, register(A), "A must receive the id B tried to pre-claim");
-        HttpResponse<String> own = post("/api/actions", action(next, ref), A);
-        assertEquals(201, own.statusCode(), "A's own action with the ref B tried must be witnessed, not 409: "
-                + own.body());
+        String own = register(A);
+        assertNotEquals(unknown, own);
+        assertFalse(own.substring("mandate-".length()).chars().allMatch(Character::isDigit), "must not be a counter: " + own);
+        HttpResponse<String> ownAction = post("/api/actions", action(own, ref), A);
+        assertEquals(201, ownAction.statusCode(), "A's own action with the ref B tried must be witnessed, not 409: "
+                + ownAction.body());
         assertEquals(actasBefore + 1, actaStore.all().size());
     }
 

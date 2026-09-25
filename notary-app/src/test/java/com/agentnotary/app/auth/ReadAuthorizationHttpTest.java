@@ -102,10 +102,6 @@ class ReadAuthorizationHttpTest {
         return node.toString();
     }
 
-    private static long seq(String mandateId) {
-        return Long.parseLong(mandateId.substring("mandate-".length()));
-    }
-
     @Test
     void aPrincipalReadsOnlyItsOwnActasAndMandates() throws Exception {
         String mandateA = registerAs(A);
@@ -153,18 +149,16 @@ class ReadAuthorizationHttpTest {
         assertEquals(unknownVersions.statusCode(), otherVersions.statusCode());
         assertEquals(withoutVolatileFields(unknownVersions.body()), withoutVolatileFields(otherVersions.body()));
 
-        long max = Math.max(seq(mandateA), seq(mandateB)) + 2;
-        for (long n = 1; n <= max; n++) {
-            int status = send("/api/mandates/mandate-" + n, null, A).statusCode();
-            boolean ownedByA = mandateRegistry.latest("mandate-" + n).map(m -> A.equals(m.principalId())).orElse(false);
-            assertEquals(ownedByA ? 200 : 404, status, "mandate-" + n + " read with A's key (owned by A: " + ownedByA + ")");
-            if (n == seq(mandateA)) {
-                assertEquals(200, status);
-            }
-            if (n == seq(mandateB)) {
-                assertEquals(404, status, "enumerating B's mandate with A's key must yield nothing");
-            }
-        }
+        // Round 5 (2026-09-25): ids are opaque (128 random bits), so there is no sequence to enumerate. What a holder
+        // of A's key can still try is a guess derived from its own id; it must answer exactly like a missing id.
+        assertTrue(mandateA.matches("mandate-[0-9a-f]{32}"), "opaque id shape: " + mandateA);
+        assertFalse(mandateA.substring("mandate-".length()).chars().allMatch(Character::isDigit), "must not be a counter: " + mandateA);
+        String guess = mandateA.substring(0, mandateA.length() - 1) + (mandateA.endsWith("0") ? "1" : "0");
+        assertTrue(mandateRegistry.latest(guess).isEmpty(), "the guessed neighbour must not exist: " + guess);
+        HttpResponse<String> guessed = send("/api/mandates/" + guess, null, A);
+        assertEquals(404, guessed.statusCode(), guessed.body());
+        assertEquals(withoutVolatileFields(unknownMandate.body()), withoutVolatileFields(guessed.body()));
+        assertEquals(404, send("/api/mandates/" + mandateB, null, A).statusCode(), "B's mandate with A's key must yield nothing");
     }
 
     @Test

@@ -42,7 +42,7 @@ class MandateListPersonalDataGuardHttpTest {
     private static final String IBAN = "DE89370400440532013000";
     private static final String EMAIL = "juan@example.com";
     private static final String CARD = "4111111111111111";
-    private static final Pattern MANDATE_ID = Pattern.compile("\"mandateId\":\"mandate-(\\d+)\"");
+    private static final Pattern MANDATE_ID = Pattern.compile("\"mandateId\":\"(mandate-[0-9a-f]+)\"");
 
     @TempDir
     static Path keyDir;
@@ -60,6 +60,10 @@ class MandateListPersonalDataGuardHttpTest {
 
     @Autowired
     private ApiKeyRegistry apiKeys;
+
+    /** Round 5 (2026-09-25): ids are opaque, so "nothing registered" is the registry's own count, not the id number. */
+    @Autowired
+    private com.agentnotary.core.mandate.MandateRegistry mandateRegistry;
 
     private static String mandate(String allowJson, String denyJson) {
         return mandate(allowJson, denyJson, "\"2026-01-01T00:00:00Z\"");
@@ -93,7 +97,7 @@ class MandateListPersonalDataGuardHttpTest {
         assertEquals(201, response.getStatusCode().value(), String.valueOf(response.getBody()));
         Matcher m = MANDATE_ID.matcher(response.getBody());
         assertTrue(m.find(), "no mandate id in " + response.getBody());
-        return Long.parseLong(m.group(1));
+        return mandateRegistry.registeredCount();
     }
 
     private void assertRefusedAndNothingRegistered(String json, String expectedField, String... mustNotEcho) {
@@ -152,7 +156,7 @@ class MandateListPersonalDataGuardHttpTest {
         assertEquals(201, created.getStatusCode().value(), created.getBody());
         Matcher m = MANDATE_ID.matcher(created.getBody());
         assertTrue(m.find());
-        String mandateId = "mandate-" + m.group(1);
+        String mandateId = m.group(1);
 
         ResponseEntity<String> amended = post("/api/mandates/" + mandateId + "/amend",
                 mandate("[\"" + IBAN + "\"]", "[]", "null"));

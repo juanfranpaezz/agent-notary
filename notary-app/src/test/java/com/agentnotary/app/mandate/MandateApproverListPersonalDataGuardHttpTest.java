@@ -31,7 +31,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 class MandateApproverListPersonalDataGuardHttpTest {
 
     private static final String P = "approver-guard-corp";
-    private static final Pattern MANDATE_ID = Pattern.compile("\"mandateId\":\"mandate-(\\d+)\"");
+    private static final Pattern MANDATE_ID = Pattern.compile("\"mandateId\":\"(mandate-[0-9a-f]+)\"");
 
     @TempDir
     static Path keyDir;
@@ -46,6 +46,10 @@ class MandateApproverListPersonalDataGuardHttpTest {
 
     @Autowired
     private ApiKeyRegistry apiKeys;
+
+    /** Round 5 (2026-09-25): ids are opaque, so "nothing registered" is the registry's own count, not the id number. */
+    @Autowired
+    private com.agentnotary.core.mandate.MandateRegistry mandateRegistry;
 
     private final HttpClient http = HttpClient.newHttpClient();
 
@@ -63,11 +67,11 @@ class MandateApproverListPersonalDataGuardHttpTest {
                 HttpResponse.BodyHandlers.ofString());
     }
 
-    private static long idOf(HttpResponse<String> r) {
+    private static String idOf(HttpResponse<String> r) {
         assertEquals(201, r.statusCode(), r.body());
         Matcher m = MANDATE_ID.matcher(r.body());
         assertTrue(m.find(), r.body());
-        return Long.parseLong(m.group(1));
+        return m.group(1);
     }
 
     private static void assertRefusedWithoutEcho(HttpResponse<String> r, String value) {
@@ -79,13 +83,16 @@ class MandateApproverListPersonalDataGuardHttpTest {
 
     @Test
     void approverEntriesShapedLikeAnEmailOrACardAreRefusedAndConsumeNoId() throws Exception {
-        long first = idOf(register("approver-ops-1"));
+        idOf(register("approver-ops-1"));
+        int first = mandateRegistry.registeredCount();
 
         String email = "juan.approver@example.com";
         assertRefusedWithoutEcho(register(email), email);
         String card = "4111111111111111";
         assertRefusedWithoutEcho(register(card), card);
 
-        assertEquals(first + 1, idOf(register("approver-ops-2")), "a refused registration must consume no mandate id");
+        assertEquals(first, mandateRegistry.registeredCount(), "a refused registration must register nothing");
+        idOf(register("approver-ops-2"));
+        assertEquals(first + 1, mandateRegistry.registeredCount(), "control: a clean registration registers one");
     }
 }

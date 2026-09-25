@@ -105,6 +105,67 @@ class UnsafeRequestLoggingRefusalTest {
         assertEquals(0, o.keyHits(), "the key must not reach the log");
     }
 
+    // ---- Round 5 (2026-09-25, S60 A4): the does-not-fire twin of EACH refusal above, on the SAME setting with its safe
+    // value, so the guard is shown to read the VALUE and not to trip on the mere presence of the setting.
+
+    @Test
+    void theCoyoteEnvironmentVariableAtInfoStarts() throws Exception {
+        assertStarts(run(List.of(), List.of(), Map.of("LOGGING_LEVEL_ORG_APACHE_COYOTE", "INFO")),
+                "LOGGING_LEVEL_ORG_APACHE_COYOTE=INFO");
+    }
+
+    @Test
+    void aChildLoggerSystemPropertyAtInfoStarts() throws Exception {
+        assertStarts(run(List.of("-Dlogging.level.org.apache.coyote.http11=INFO"), List.of(), Map.of()),
+                "-Dlogging.level.org.apache.coyote.http11=INFO");
+    }
+
+    @Test
+    void aLogbackConfigOverrideNamingAChildLoggerAtInfoStarts() throws Exception {
+        Path config = work.resolve("operator-logback-info.xml");
+        Files.writeString(config, """
+                <configuration>
+                  <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+                    <encoder><pattern>%d %-5level [%thread] %logger : %msg%n</pattern></encoder>
+                  </appender>
+                  <logger name="org.apache.coyote.http11" level="INFO"/>
+                  <root level="INFO"><appender-ref ref="CONSOLE"/></root>
+                </configuration>
+                """, StandardCharsets.UTF_8);
+        assertStarts(run(List.of(), List.of("--logging.config=" + config), Map.of()), "logging.config at INFO");
+    }
+
+    @Test
+    void theRequestDetailsFlagSetToFalseStarts() throws Exception {
+        assertStarts(run(List.of(), List.of("--spring.mvc.log-request-details=false"), Map.of()),
+                "--spring.mvc.log-request-details=false");
+    }
+
+    /** Round 5 (S65b): the access log ON with Spring Boot's DEFAULT pattern ({@code common}, which contains {@code %r})
+     *  refuses - until this round the notary started and wrote the query string, key included, to the file. */
+    @Test
+    void theAccessLogWithItsDefaultPatternRefusesToStart() throws Exception {
+        assertRefused(run(List.of(), List.of("--server.tomcat.accesslog.enabled=true",
+                "--server.tomcat.accesslog.directory=" + work.resolve(ACCESS_LOG_DIR),
+                "--server.tomcat.accesslog.buffered=false"), Map.of()), "server.tomcat.accesslog.pattern");
+    }
+
+    /** ... and its twin: the access log ON with a pattern that prints the path WITHOUT its query string starts. */
+    @Test
+    void theAccessLogWithAPathOnlyPatternStarts() throws Exception {
+        assertStarts(run(List.of(), List.of("--server.tomcat.accesslog.enabled=true",
+                "--server.tomcat.accesslog.pattern=%h %l %u %t \"%m %U\" %s %b",
+                "--server.tomcat.accesslog.directory=" + work.resolve(ACCESS_LOG_DIR),
+                "--server.tomcat.accesslog.buffered=false"), Map.of()), "access log on, %m %U pattern");
+    }
+
+    private static void assertStarts(Outcome o, String setting) {
+        assertTrue(o.cameUp(), "the notary must come up under " + setting + "; exit code " + o.exitCode());
+        assertFalse(o.output().contains(REFUSAL), "the safe value " + setting + " must not trip the refusal");
+        assertEquals(200, o.authenticatedStatus(), "the authenticated GET must have been served with the key");
+        assertEquals(0, o.keyHits(), "the key must not reach the log under " + setting);
+    }
+
     private static void assertRefused(Outcome o, String namedSetting) {
         // Both checked even when the child came up (round-3 gate A6): with the guard gone, the report shows the leak.
         assertAll(() -> assertFalse(o.cameUp(), "the notary came up and served HTTP under an unsafe logging setting ("

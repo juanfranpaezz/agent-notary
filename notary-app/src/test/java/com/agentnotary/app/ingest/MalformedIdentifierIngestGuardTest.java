@@ -154,7 +154,7 @@ class MalformedIdentifierIngestGuardTest {
 
         assertEquals(400, e.httpStatus());
         assertTrue(e.getMessage().contains("counterpartyDenyList"), e.getMessage());
-        assertTrue(registry.allVersions("mandate-1").isEmpty(), "nothing registered");
+        assertEquals(0, registry.registeredCount(), "nothing registered"); // round 5: ids are opaque, count instead
     }
 
     @Test

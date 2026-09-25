@@ -10,7 +10,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicLong;
+import java.security.SecureRandom;
+import java.util.HexFormat;
 
 /**
  * In-memory mandate store (beta-1: no persistence, see README "Limits").
@@ -58,12 +59,25 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class MandateRegistry {
 
     private final Map<String, List<Mandate>> versionsById = new ConcurrentHashMap<>();
-    private final AtomicLong idSeq = new AtomicLong(1);
+    /**
+     * <b>Round 5 (2026-09-25, S65b): mandate ids are OPAQUE.</b> Each id is 128 random bits from {@link SecureRandom},
+     * rendered {@code mandate-<32 lowercase hex>}. Until round 4 they came from ONE global counter ({@code mandate-1},
+     * {@code mandate-2}, ... shared by every principal), so the id a caller received told it how many ids had been
+     * issued to everybody (an upper bound on registrations) and made every lower id guessable; the equal-404 rule hid
+     * whether a guess existed, but not the count. A random id reveals neither: a guess hits a registered id with
+     * probability 2^-128. No stored data migrates - the store is in-memory (README "Limits"), so no id exists on disk in
+     * the old shape. On the wire the field is still a string with the {@code mandate-} prefix and the schemas put no
+     * pattern on it; only a client that PARSED the number would notice (none in this repo: the SDK and both demo
+     * scripts read the id back opaquely). Tested by {@code MandateRegistryOpaqueIdTest}.
+     */
+    public static final String MANDATE_ID_PREFIX = "mandate-";
+    private static final int MANDATE_ID_RANDOM_BYTES = 16;
+    private final SecureRandom random = new SecureRandom();
 
     /** Registers a brand-new mandate, version 1. A {@code null} {@code validFrom} means "effective at the
      *  registration instant". */
     public synchronized Mandate register(MandateRequest request) {
-        String mandateId = "mandate-" + idSeq.getAndIncrement();
+        String mandateId = newOpaqueId();
         Instant registeredAt = Instant.now();
         Instant validFrom = request.validFrom() != null ? request.validFrom() : registeredAt;
         Mandate mandate = new Mandate(mandateId, 1, null, request.principalId(), request.agentId(),
@@ -140,6 +154,18 @@ public final class MandateRegistry {
     public List<Mandate> allVersions(String mandateId) {
         List<Mandate> versions = versionsById.get(mandateId);
         return versions == null ? List.of() : List.copyOf(versions);
+    }
+
+    /** Number of mandate ids registered (every version of one id counts once). Round 5: with opaque ids the id no
+     *  longer reveals a count, so this is the observable the tests use to show a refused request registered NOTHING. */
+    public int registeredCount() {
+        return versionsById.size();
+    }
+
+    private String newOpaqueId() {
+        byte[] bytes = new byte[MANDATE_ID_RANDOM_BYTES];
+        random.nextBytes(bytes);
+        return MANDATE_ID_PREFIX + HexFormat.of().formatHex(bytes);
     }
 
     private static Set<String> copyOf(java.util.Collection<String> c) {

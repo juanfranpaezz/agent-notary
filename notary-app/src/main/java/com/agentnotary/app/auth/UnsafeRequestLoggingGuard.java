@@ -2,6 +2,7 @@ package com.agentnotary.app.auth;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -67,6 +68,17 @@ public class UnsafeRequestLoggingGuard implements ApplicationListener<Applicatio
     /** Tomcat's request-header element: {@code %{name}i}. */
     private static final Pattern REQUEST_HEADER_ELEMENT = Pattern.compile("%\\{([^}]*)\\}i");
 
+    /** Round 5 (2026-09-25, S65b): {@code %r} is the request line (method, URL WITH its query string, protocol) and
+     *  {@code %q} the query string alone. With the access log on, either writes an API key a client wrongly put in the
+     *  URL to disk - the request is refused 401, and until this round the key still landed in the file (1 hit per
+     *  request, measured 2026-09-25). {@code %{name}r} is a request ATTRIBUTE, not the request line, and is allowed. */
+    private static final Pattern REQUEST_LINE_OR_QUERY_ELEMENT = Pattern.compile("%[rq]");
+
+    /** Tomcat's named patterns ({@code AccessLogValve}); Spring Boot's default is {@code common}. Both contain {@code %r}. */
+    static final Map<String, String> NAMED_ACCESS_LOG_PATTERNS = Map.of(
+            "common", "%h %l %u %t \"%r\" %s %b",
+            "combined", "%h %l %u %t \"%r\" %s %b \"%{Referer}i\" \"%{User-Agent}i\"");
+
     @Override
     public int getOrder() {
         return LoggingApplicationListener.DEFAULT_ORDER + 1;
@@ -118,7 +130,8 @@ public class UnsafeRequestLoggingGuard implements ApplicationListener<Applicatio
             return null;
         }
         String pattern = binder.bind(ACCESS_LOG_PATTERN_PROPERTY, String.class).orElse("common");
-        Matcher m = REQUEST_HEADER_ELEMENT.matcher(pattern);
+        String expanded = NAMED_ACCESS_LOG_PATTERNS.getOrDefault(pattern, pattern);
+        Matcher m = REQUEST_HEADER_ELEMENT.matcher(expanded);
         while (m.find()) {
             String header = m.group(1).trim();
             for (String keyHeader : API_KEY_HEADERS) {
@@ -127,6 +140,13 @@ public class UnsafeRequestLoggingGuard implements ApplicationListener<Applicatio
                             + ") with " + ACCESS_LOG_ENABLED_PROPERTY + "=true";
                 }
             }
+        }
+        Matcher q = REQUEST_LINE_OR_QUERY_ELEMENT.matcher(expanded);
+        if (q.find()) {
+            String where = expanded.equals(pattern) ? "" : " inside the named pattern '" + pattern + "'";
+            return ACCESS_LOG_PATTERN_PROPERTY + " writes the request line or the query string (" + q.group() + where
+                    + ") with " + ACCESS_LOG_ENABLED_PROPERTY + "=true, so an API key wrongly sent in the URL would land "
+                    + "in the access log";
         }
         return null;
     }
@@ -191,8 +211,9 @@ public class UnsafeRequestLoggingGuard implements ApplicationListener<Applicatio
                             + "LOGGING_LEVEL_* environment variables, -Dlogging.level.* system properties, "
                             + "--logging.level.* arguments and any logging.config file, child loggers included), and "
                             + "leave " + REQUEST_DETAILS_PROPERTY + " unset or false. If " + ACCESS_LOG_ENABLED_PROPERTY
-                            + "=true, remove every %{Authorization}i element from " + ACCESS_LOG_PATTERN_PROPERTY
-                            + ". See README, section Limits.",
+                            + "=true, remove every %{Authorization}i, %r and %q element from " + ACCESS_LOG_PATTERN_PROPERTY
+                            + " (the named patterns 'common' - the default - and 'combined' contain %r; print the path "
+                            + "without its query string with %m %U instead). See README, section Limits.",
                     cause);
         }
     }
