@@ -1,0 +1,105 @@
+{
+    "actaId":  "acta-49e40602-b461-4ca1-8ef2-5feb241d19ed",
+    "notaryTimestamp":  "2026-09-19T17:56:15Z",
+    "railTimestampOrNull":  null,
+    "mandateSnapshot":  {
+                            "mandateId":  "mandate-1",
+                            "version":  1,
+                            "perTransactionMaxMinor":  10000,
+                            "perDayMaxMinor":  25000,
+                            "allowedCurrencies":  [
+                                                      "USD"
+                                                  ],
+                            "counterpartyAllowList":  [
+
+                                                      ],
+                            "counterpartyDenyList":  [
+                                                         "blocked-vendor"
+                                                     ],
+                            "approvalRequiredThresholdMinor":  null,
+                            "validFrom":  "2026-01-01T00:00:00Z",
+                            "validUntil":  "2027-01-01T00:00:00Z"
+                        },
+    "event":  {
+                  "actionType":  "pay",
+                  "counterpartyId":  "vendor-a",
+                  "amountMinor":  4000,
+                  "currency":  "USD",
+                  "railReference":  "rail-ref-demo",
+                  "agentIntentHash":  "intent-hash-demo",
+                  "occurredAt":  "2026-09-19T17:56:15Z"
+              },
+    "railConfirmationOrNull":  null,
+    "approvalOrNull":  null,
+    "cumulativeDayTotalMinorIncludingThis":  4000,
+    "ledgerEffect":  {
+                         "debitAccountRef":  {
+                                                 "scope":  "principal",
+                                                 "idRef":  "acme-corp",
+                                                 "currency":  "USD"
+                                             },
+                         "creditAccountRef":  {
+                                                  "scope":  "counterparty",
+                                                  "idRef":  "vendor-a",
+                                                  "currency":  "USD"
+                                              },
+                         "debitPreBalanceMinor":  100000,
+                         "debitPostBalanceMinor":  96000,
+                         "creditPreBalanceMinor":  0,
+                         "creditPostBalanceMinor":  4000
+                     },
+    "maxTimestampSkewSeconds":  86400,
+    "verdicts":  [
+                     {
+                         "rule":  "MONEY_CONSERVATION",
+                         "pass":  true,
+                         "code":  "MONEY_CONSERVED",
+                         "detail":  "debit total == credit total == the declared amount == 4000"
+                     },
+                     {
+                         "rule":  "NO_OVERDRAFT",
+                         "pass":  true,
+                         "code":  "NO_OVERDRAFT_OK",
+                         "detail":  "debit post-balance 96000 and credit post-balance 4000 both \u003e= 0"
+                     },
+                     {
+                         "rule":  "MANDATE_RESPECTED",
+                         "pass":  true,
+                         "code":  "MANDATE_RESPECTED_OK",
+                         "detail":  "amount, currency, counterparty, validity window and per-day cadence all within mandate mandate-1 v1"
+                     },
+                     {
+                         "rule":  "APPROVAL_VALID",
+                         "pass":  true,
+                         "code":  "APPROVAL_NOT_REQUIRED",
+                         "detail":  "no approval required for this amount under the mandate"
+                     },
+                     {
+                         "rule":  "RAIL_MATCH",
+                         "pass":  true,
+                         "code":  "RAIL_CONFIRMATION_ABSENT",
+                         "detail":  "no rail confirmation supplied yet (evidence grade DECLARED)"
+                     },
+                     {
+                         "rule":  "CHAIN_CONTINUITY_UNVERIFIED",
+                         "pass":  true,
+                         "code":  "UNVERIFIED_AT_CREATION",
+                         "detail":  "UNVERIFIED_AT_CREATION: this record declares previousHash 0000000000000000000000000000000000000000000000000000000000000000, but at sealing time there is no independent source to check it against, so NO chain check was performed here. Verify the link with ChainAuditor.audit (server-side, whole log) or by passing the preceding acta to the offline verifier."
+                     }
+                 ],
+    "previousHash":  "0000000000000000000000000000000000000000000000000000000000000000",
+    "coreHash":  "b6fd030302ac41683f410182a015c99a11e4b5a252800384d13e5d3455ee83ed",
+    "hash":  "4eb17bb26bf37aa386b1518178ac7a83ad11b9ea638dd9a9cf38b8eecb95996b",
+    "signatureAlgorithm":  "ML-DSA-65",
+    "signatureBase64":  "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",
+    "notaryPublicKeyBase64":  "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",
+    "evidenceGrade":  "DECLARED",
+    "chainSeq":  1,
+    "actaFormatVersion":  "agent-notary-acta/v3",
+    "approvalFirstUse":  true,
+    "railTransactionFirstUse":  true,
+    "actaSalt":  "68b92c626e0d39632a976005cd1ce53f7342507a5200e6d17c624f3f322605c0",
+    "evidenceSource":  "CLIENT_SUPPLIED",
+    "bodyErasedAt":  null,
+    "clientActionRefOrNull":  "demo-acta1"
+}

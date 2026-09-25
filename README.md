@@ -190,8 +190,10 @@ default key). On first start it generates a new ML-DSA-65 key pair into that dir
 - **The client sends its key on every request** as `Authorization: Bearer <key>`. The SDK (`FidezClient`)
   takes it from its constructor or from the environment variable `FIDEZ_API_KEY`, never from argv; with no
   key it fails before sending anything.
-- **What the key allows.** Writes act only for the key's own principal (another principal's mandate: `403`;
-  a mandate id that does not exist: `404`, nothing witnessed). Reads return only the key's own principal's
+- **What the key allows.** Writes act only for the key's own principal: a write whose body names another
+  principal is refused `403`, whatever the id; a write on another principal's mandate (an action or an
+  amendment) answers exactly like a mandate id that does not exist, the same `404 MANDATE_NOT_FOUND`, and
+  nothing is witnessed or amended (see the equal-404 rule under Limits). Reads return only the key's own principal's
   actas and mandates; another principal's acta or mandate answers exactly like an id that does not exist
   (`404`), and `GET /api/actas` lists only the caller's actas. No key or a wrong key: `401`, same body.
 - **Open without a key: only `GET /api/notary/public-key`**, which is what verifying an acta you already hold
@@ -396,7 +398,17 @@ including through the packaged `acta-verify.jar`.
   reordering, or a missing genesis record all fail `CHAIN_SEQ_NOT_CONTIGUOUS` — at the previous build a
   3-record log with its middle record removed audited as intact. What it still cannot see is the TAIL
   being dropped, because 1..N-1 is contiguous. The audit therefore publishes `expectedHeadSeq`, and only
-  a head published somewhere the attacker does not control closes this. An EMPTY log now returns a
+  a head published somewhere the attacker does not control closes this. Over HTTP (`GET
+  /api/actas/audit-chain`, since 2026-09-24 round 3) every total is the CALLER'S OWN: `checkedCount` counts
+  the caller's links, `expectedHeadSeq` is the chainSeq of the caller's newest stored acta (`0` if none), and
+  `brokenAtSeq` is named only when the broken link is the caller's; `state` and `intact` stay the whole
+  chain's verdict. A key holder compares that head with the newest acta it holds. These totals no longer
+  count other principals' actas, but the chain LENGTH is still visible: `chainSeq` is ONE sequence shared by
+  all principals (signed into every acta, and the audit requires 1..N with no gap), so the `chainSeq` of each
+  acta a caller writes - in the `POST` response, in the acta, and as its own `expectedHeadSeq` - tells it how
+  many actas all principals together had at that moment, and the gap between two of its own actas is how
+  many other actas were written in between (not whose). Per-principal sequences would change the signed acta
+  and the chain rule, so they are not part of the round-3 fixes. An EMPTY log now returns a
   distinct `EMPTY` state with `intact=false`, instead of the `intact=true, checked=0` that made "the
   chain is intact" vacuously true for a wiped store.
 - **Conservation is checked per RECORD, never per PERIOD.** `LedgerBook` exposes `allPostings()` but
@@ -412,12 +424,48 @@ including through the packaged `acta-verify.jar`.
   resource; **do not change that line to make a demo reachable over a network** without a TLS-terminating
   proxy in front); one key tier per principal (the principal-versus-agent split of the SDK interface design
   is not built, so an agent holding its principal's key can also register and amend mandates); keys are
-  loaded at startup only (rotation = restart); no rate limiting; a write on another principal's EXISTING
-  mandate answers `403` while a mandate id that does not exist answers `404`, so writes (not reads) still tell
-  a key holder whether a mandate id exists (ids are sequential, so this reveals only that the id was issued);
-  an acta witnessed for a mandate VERSION that does not exist carries the `UNKNOWN` placeholder and, after
-  the `POST` that returned it, can be read by no key. The Tomcat raw-request loggers are pinned to INFO in
-  `application.yml` because at DEBUG/TRACE they print the `Authorization` header; never lower them.
+  loaded at startup only (rotation = restart); no rate limiting. **Equal-404 rule (since 2026-09-24, round 3):**
+  another principal's acta or mandate - read, named by an action (`POST /api/actions`) or amended (`POST
+  /api/mandates/{id}/amend`) - answers exactly like an id that does not exist: the same `404`, the same body
+  (for an action or an amendment: `MANDATE_NOT_FOUND`, byte-identical, same headers), and nothing is posted,
+  amended or reserved. So the status and body of a read or a write add nothing about whether an id exists
+  (until round 3 an action on another principal's mandate answered `403`, and until the round-3 gate fix an
+  amendment did too). **Known residual (disclosed 2026-09-25): mandate ids come from ONE global counter**
+  (`mandate-1`, `mandate-2`, ... shared by all principals), so the id a key holder gets back when it
+  registers a mandate tells it how many ids have been ISSUED so far, which is an UPPER BOUND on the number
+  of registrations, not a count: a registration that fails after the counter has moved still uses up an id
+  (measured for a `null` list entry, which answered 500 until the round-4 fix and is now refused `400` before
+  the counter; other such failures were not exercised). It also tells it that every lower id was issued, NOT
+  that it exists or belongs to anyone (measured: after A registered `mandate-1`..`mandate-3`, B's first
+  registration returned `mandate-4`). The equal-404
+  rule does not hide that. Opaque or random ids are the fix under consideration; not built. Response TIMING (measured by the verifier on
+  25-09-2026, median of 30 requests per case, loopback): amend, another principal's mandate vs a missing id,
+  +10 µs; actions, +124 µs; both inside the noise between two MISSING ids (-195 µs and -125 µs). So no timing
+  leak is detectable at that sample size; differences of that order (up to about 200 µs, the swing between the two missing-id arms) cannot be excluded at n=30 (the action route
+  does more lookups for another principal's mandate than for a missing one), and larger samples were not run. An amendment that
+  names another principal in its body is `403` whether or not the id exists. `GET /api/actas/audit-chain`
+  returns only the caller's own totals (see the tail-truncation item above). An acta witnessed for a mandate
+  VERSION that does not exist carries the `UNKNOWN` placeholder and, after the `POST` that returned it, can be
+  read by no key. The Tomcat raw-request loggers are pinned to INFO in `application.yml` because at
+  DEBUG/TRACE they print the `Authorization` header. **Log-settings refusal (since 2026-09-24, round 3):** the
+  notary REFUSES TO START (exit code 1, "APPLICATION FAILED TO START ... REFUSING TO START: unsafe request
+  logging", naming the offending loggers) when any logger under `org.apache.coyote`,
+  `org.apache.tomcat.util.net` or `org.apache.tomcat.util.http` is at DEBUG or TRACE - a CHILD logger
+  included, however it is set: a `LOGGING_LEVEL_*` environment variable, `-Dlogging.level.*`,
+  `--logging.level.*`, or a `logging.config` file - or when `spring.mvc.log-request-details=true` (which
+  makes Spring MVC print the headers unmasked, whatever Tomcat's level). Each of those settings put the key in
+  the log 13-21 times before this check. Since the round-3 gate fix it also refuses the Tomcat ACCESS LOG when
+  `server.tomcat.accesslog.enabled=true` and `server.tomcat.accesslog.pattern` prints the `Authorization`
+  header (`%{Authorization}i`, header name in any case), naming `server.tomcat.accesslog.pattern`; before, the
+  notary started and wrote the key into the access-log file (1 hit per authenticated request, measured). The
+  access log off (the default) is allowed. The `common`/`combined` patterns are allowed too, because neither
+  has such an element (checked by the guard's own test), BUT with the access log on they write the query
+  string to disk: both contain `%r` (the request line), and any pattern containing `%r` or `%q` does the
+  same. So an API key a client wrongly puts in the URL is refused `401` and still lands in the access-log
+  file (1 hit per request, measured 2026-09-25). The guard does not refuse `%r` or `%q`; send the key only in
+  the `Authorization` header. It runs once, at start-up, right after the logging system is
+  configured and before the web server exists; this build ships no endpoint that changes a log level at
+  runtime, and a level lowered inside the running process by other means is not re-checked.
 - **The personal-data guard is a SHAPE check and is evadable (disclosed 2026-09-24, not widened).** Both the
   ingest field guard and the mandate-list guard (allow, deny and approver lists) refuse only an e-mail, an
   IBAN (mod-97) and a card number (Luhn) in their plain written forms. The same values written with dots,

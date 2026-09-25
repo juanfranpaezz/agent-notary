@@ -54,9 +54,13 @@ public class ActaController {
     }
 
     /** Full-chain integrity audit (server-side, walks every stored acta) — see {@code ChainAuditor} javadoc
-     *  for how this differs from the offline CLI's single-acta self-consistency check. The verdict fields
-     *  (state, intact, counts, sequence numbers) are the WHOLE chain's; the per-link list is cut to the
-     *  caller's own actas, so a link's detail about another principal's acta is never returned. */
+     *  for how this differs from the offline CLI's single-acta self-consistency check. {@code state} and
+     *  {@code intact} are the WHOLE chain's verdict (a break anywhere breaks every later link, the caller's
+     *  included). Everything else is the caller's own (round 3 of 2026-09-24, round-2 gate residual): the
+     *  per-link list, {@code checkedCount} (own links checked), {@code expectedHeadSeq} (the chainSeq of the
+     *  caller's newest stored acta, {@code 0} when it has none - its own acta already carries that number) and
+     *  {@code brokenAtSeq} (named only when the broken link is the caller's). Until then the three totals were
+     *  the whole chain's, so any key holder learned the acta count across principals. */
     @GetMapping("/api/actas/audit-chain")
     public ChainAuditor.AuditResult auditChain(
             @RequestAttribute(ApiKeyAuthFilter.AUTHENTICATED_PRINCIPAL) String principal) {
@@ -69,8 +73,10 @@ public class ActaController {
         }
         List<ChainAuditor.LinkResult> ownLinks = whole.links() == null ? List.of()
                 : whole.links().stream().filter(link -> ownSeqs.contains(link.chainSeq())).toList();
-        return new ChainAuditor.AuditResult(whole.state(), whole.intact(), whole.checkedCount(),
-                whole.brokenAtSeq(), whole.expectedHeadSeq(), ownLinks);
+        long ownHead = ownSeqs.stream().mapToLong(Long::longValue).max().orElse(0L);
+        Long ownBrokenAt = whole.brokenAtSeq() != null && ownSeqs.contains(whole.brokenAtSeq()) ? whole.brokenAtSeq() : null;
+        return new ChainAuditor.AuditResult(whole.state(), whole.intact(), ownLinks.size(),
+                ownBrokenAt, ownHead, ownLinks);
     }
 
     private boolean ownedBy(ActaRecord acta, String principal) {

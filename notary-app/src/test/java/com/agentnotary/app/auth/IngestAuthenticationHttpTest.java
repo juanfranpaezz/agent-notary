@@ -173,12 +173,14 @@ class IngestAuthenticationHttpTest {
     }
 
     @Test
-    void anActionOnAsMandate_presentedWithBsKey_is403_andNoActa() throws Exception {
+    void anActionOnAsMandate_presentedWithBsKey_is404_andNoActa() throws Exception {
+        // Round 3 of 2026-09-24 (owner-approved residual): was 403 PRINCIPAL_NOT_BOUND_TO_API_KEY, an existence oracle.
+        // The refusal itself is unchanged; its status and body now equal the unknown-id refusal.
         String mandateOfA = registerAs(A);
         int before = actaCount();
         HttpResponse<String> r = post("/api/actions", action(mandateOfA), bearer(B));
-        assertEquals(403, r.statusCode(), r.body());
-        assertTrue(r.body().contains("\"code\":\"PRINCIPAL_NOT_BOUND_TO_API_KEY\""), r.body());
+        assertEquals(404, r.statusCode(), r.body());
+        assertTrue(r.body().contains("\"code\":\"MANDATE_NOT_FOUND\""), r.body());
         assertEquals(before, actaCount(), "a cross-principal action must produce no acta");
     }
 
@@ -192,11 +194,14 @@ class IngestAuthenticationHttpTest {
     }
 
     @Test
-    void anAmendmentOfAsMandate_withBsKey_is403_andNoVersion2() throws Exception {
+    void anAmendmentOfAsMandate_withBsKey_isRefused_andNoVersion2() throws Exception {
         String mandateOfA = registerAs(A);
         HttpResponse<String> takeover = post("/api/mandates/" + mandateOfA + "/amend", mandate(B, "null"), bearer(B));
         HttpResponse<String> impersonate = post("/api/mandates/" + mandateOfA + "/amend", mandate(A, "null"), bearer(B));
-        assertEquals(403, takeover.statusCode(), takeover.body());
+        // Round-3 gate A1 (2026-09-24): the takeover used to be 403, which told B that A's id exists (a missing id is 404).
+        // It is now the same 404 MANDATE_NOT_FOUND as a missing id; byte equality is ForeignMandateAmendEqualNotFoundHttpTest.
+        assertEquals(404, takeover.statusCode(), takeover.body());
+        assertTrue(takeover.body().contains("MANDATE_NOT_FOUND"), takeover.body());
         assertEquals(403, impersonate.statusCode(), impersonate.body());
         HttpResponse<String> versions = getAs("/api/mandates/" + mandateOfA + "/versions", A);
         assertEquals(1, JSON.readTree(versions.body()).size(), "no version 2: " + versions.body());

@@ -30,7 +30,9 @@ import org.springframework.web.server.ResponseStatusException;
  * {@link IngestRefusedException} the action path uses, and {@link #onRefused} answers with the same
  * {@link IngestController.IngestRefusal} {@code {code, message}} body, so both endpoints refuse in
  * one shape. The 404 and the backdated-amendment 400 keep their {@code ResponseStatusException}:
- * they are not input refusals and have no code of their own.
+ * they are not input refusals and have no code of their own. Exception (round-3 gate A1, 2026-09-24): over
+ * HTTP, amending an id the key does not own - missing or another principal's - is refused with the
+ * {@code 404 MANDATE_NOT_FOUND} {@code {code, message}} body, identical for both cases.
  */
 @RestController
 public class MandateController {
@@ -80,8 +82,20 @@ public class MandateController {
         // Both the principal the new version names AND the principal of the mandate being amended must be
         // the key's: before 2026-09-24 any caller could amend any mandate and even hand it to another principal.
         ApiKeyAuthFilter.requireBound(principal, request.principalId());
-        registry.latest(mandateId).ifPresent(existing -> ApiKeyAuthFilter.requireBound(principal, existing.principalId()));
+        // Round-3 gate of 2026-09-24, action A1: another principal's mandate answers EXACTLY like an id that does not
+        // exist (the same 404 MANDATE_NOT_FOUND body, from one factory). It used to be 403 PRINCIPAL_NOT_BOUND while a
+        // missing id was 404, so the status told any key holder whether the id exists. Checked before registry.amend,
+        // so a backdated amendment of a foreign mandate is not a 400 either (a missing id is a 404 before that check).
+        if (!ownedBy(mandateId, principal)) {
+            throw amendTargetNotFound();
+        }
         return amend(mandateId, request);
+    }
+
+    /** The one amend refusal for "no such id" and "another principal's id"; echoes no id, so the bytes are equal. */
+    private static IngestRefusedException amendTargetNotFound() {
+        return new IngestRefusedException(IngestController.MANDATE_NOT_FOUND, IngestController.MANDATE_NOT_FOUND
+                + ": no mandate with this id is registered for this API key. Nothing was amended.", 404);
     }
 
     /** In-process amendment with every input refusal and NO key binding; not mapped to HTTP since 2026-09-24. */
@@ -106,11 +120,30 @@ public class MandateController {
      * the one request that made it.
      */
     static void refuseIfAnyStringIsMalformed(MandateRequest request) {
+        refuseAnyNullEntry(request);
         refuseIfMalformed("principalId", request.principalId());
         refuseIfMalformed("agentId", request.agentId());
         refuseAnyMalformed("allowedCurrencies", request.allowedCurrencies());
         refuseAnyMalformed("counterpartyAllowList", request.counterpartyAllowList());
         refuseAnyMalformed("counterpartyDenyList", request.counterpartyDenyList());
+    }
+
+    /** Third gate of 2026-09-25, action A4: a {@code null} list entry was a 500 that had already used up a mandate id
+     *  ({@code MandateRegistry.register} takes the id, then copies the lists, and the copy throws). It is now this 400,
+     *  in the API's refusal shape, before the registry is touched, at registration and at amendment. */
+    private static void refuseAnyNullEntry(MandateRequest request) {
+        java.util.Map<String, java.util.Set<String>> lists = new java.util.LinkedHashMap<>();
+        lists.put("allowedCurrencies", request.allowedCurrencies());
+        lists.put("counterpartyAllowList", request.counterpartyAllowList());
+        lists.put("counterpartyDenyList", request.counterpartyDenyList());
+        lists.put("approverAllowList", request.approverAllowList());
+        lists.forEach((fieldName, values) -> {
+            if (values != null && values.stream().anyMatch(java.util.Objects::isNull)) {
+                throw new IngestRefusedException(com.agentnotary.app.acta.ActaStore.INGEST_FIELD_MALFORMED,
+                        "INGEST_FIELD_MALFORMED: " + fieldName + " contains a null entry; every entry must be a "
+                                + "string. Nothing was registered or amended.");
+            }
+        });
     }
 
     private static void refuseAnyMalformed(String fieldName, java.util.Set<String> valuesOrNull) {
@@ -183,7 +216,12 @@ public class MandateController {
 
     /** ROUND 2 of 2026-09-24 (owner's third fix): the mandate reads require the caller's API key and answer
      *  only for the key's own mandates. Another principal's mandate answers exactly like an id that does not
-     *  exist (404 with this one reason text, or an empty version list), so sequential ids enumerate nothing. */
+     *  exist (404 with this one reason text, or an empty version list). That does NOT make ids unguessable: they
+     *  come from one global counter ({@code mandate-N}, {@code MandateRegistry}), so a key holder's own
+     *  registration reveals how many ids were issued - an upper bound on registrations, since a registration that
+     *  fails after the counter moved still uses one up - and that every lower id was ISSUED, not that it exists or
+     *  belongs to anyone (README, Limits: known
+     *  residual; opaque or random ids are the fix under consideration). */
     static final String NO_SUCH_MANDATE = "No such mandate for this API key";
 
     private boolean ownedBy(String mandateId, String principal) {

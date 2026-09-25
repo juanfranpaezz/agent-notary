@@ -28,7 +28,9 @@ logging:
     # loggers dump the RAW request, including the header 'Authorization: Bearer <API key>'. They stay at
     # INFO even when someone runs the notary with --logging.level.root=DEBUG or TRACE. Guarded by
     # RawRequestLogDoesNotLeakApiKeyTest (child JVM at root TRACE, whole log searched for the key).
-    # Never run the notary with one of THESE loggers lowered below INFO.
+    # Never run the notary with one of THESE loggers lowered below INFO. Since round 3 (2026-09-24) it REFUSES TO
+    # START if any of them - or any child logger under them - is at DEBUG/TRACE, or if
+    # spring.mvc.log-request-details=true (UnsafeRequestLoggingGuard; tested by UnsafeRequestLoggingRefusalTest).
     org.apache.coyote: INFO
     org.apache.tomcat.util.net: INFO
     org.apache.tomcat.util.http: INFO

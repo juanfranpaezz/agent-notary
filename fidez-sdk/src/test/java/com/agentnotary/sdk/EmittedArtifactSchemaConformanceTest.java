@@ -29,7 +29,8 @@ import org.junit.jupiter.params.provider.ValueSource;
  * fixture. The product had drifted from both, and that was invisible from here.
  *
  * <p><b>What it is for now, correctly scoped.</b> It guards the FROZEN historical corpus (the v3
- * actas in {@code demo/output} and the two 2026-09-22 branch fixtures) against the FROZEN v3 schema
+ * actas a demo run wrote to {@code demo/output} on 2026-09-19, committed since 2026-09-24 as test resources under
+ * {@code frozen-v3-corpus-2026-09-19/}, and the two 2026-09-22 branch fixtures) against the FROZEN v3 schema
  * set in {@code schemas/frozen/acta-v3}, which is the pair that is genuinely about stored files: a
  * holder may still present a v3 acta years from now, and the SDK has to be able to read it. Whether
  * the SYSTEM still emits what the schemas describe is decided somewhere else entirely, by
@@ -80,18 +81,30 @@ class EmittedArtifactSchemaConformanceTest {
     private static Path repoRoot() {
         Path here = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize();
         for (Path p = here; p != null; p = p.getParent()) {
-            if (Files.isRegularFile(p.resolve("demo/output/acta1.json"))) {
+            if (Files.isRegularFile(p.resolve("demo/run-demo.sh")) && Files.isDirectory(p.resolve("schemas/frozen/acta-v3"))) {
                 return p;
             }
         }
-        throw new IllegalStateException("Could not locate the repo root (no demo/output/acta1.json) from " + here);
+        throw new IllegalStateException("Could not locate the repo root (no demo/run-demo.sh + schemas/frozen/acta-v3) from "
+                + here);
     }
 
-    private static JsonNode read(String relativePath) {
-        try {
-            return FidezSchemas.mapper().readTree(repoRoot().resolve(relativePath).toFile());
+    /**
+     * Round 3 of 2026-09-24 (round-2 gate action A3): the frozen v3 corpus is read from COMMITTED test resources,
+     * byte-identical copies of the {@code demo/output} files a real demo run emitted on 2026-09-19. It used to be
+     * read from {@code demo/output} itself, which is gitignored, so a fresh clone failed this class with 15 errors -
+     * and a fresh demo run (which now emits v4) would have overwritten the very corpus this class freezes.
+     */
+    static final String FROZEN_V3_CORPUS = "/frozen-v3-corpus-2026-09-19/";
+
+    private static JsonNode corpus(String fileName) {
+        try (var in = EmittedArtifactSchemaConformanceTest.class.getResourceAsStream(FROZEN_V3_CORPUS + fileName)) {
+            if (in == null) {
+                throw new IllegalStateException("missing committed corpus file " + FROZEN_V3_CORPUS + fileName);
+            }
+            return FidezSchemas.mapper().readTree(in);
         } catch (IOException e) {
-            throw new UncheckedIOException("Could not read " + relativePath, e);
+            throw new UncheckedIOException("Could not read " + FROZEN_V3_CORPUS + fileName, e);
         }
     }
 
@@ -120,10 +133,10 @@ class EmittedArtifactSchemaConformanceTest {
     // ------------------------------------------------------- positive half: the real artifacts (C2)
 
     @ParameterizedTest(name = "{0} conforms to fidez-acta.schema.json")
-    @ValueSource(strings = {"demo/output/acta1.json", "demo/output/acta2.json", "demo/output/acta3.json"})
+    @ValueSource(strings = {"acta1.json", "acta2.json", "acta3.json"})
     @DisplayName("every acta the system actually emitted conforms to the schema derived from it")
     void emittedActasConform(String path) {
-        assertEquals(List.of(), FidezSchemas.violationsAgainstFrozenV3(FidezSchemas.ACTA, read(path)),
+        assertEquals(List.of(), FidezSchemas.violationsAgainstFrozenV3(FidezSchemas.ACTA, corpus(path)),
                 path + " no longer matches fidez-acta.schema.json. Either the emitted format changed "
                         + "and the schema must follow, or the emitter regressed.");
     }
@@ -132,7 +145,7 @@ class EmittedArtifactSchemaConformanceTest {
     @DisplayName("the mandate the system actually emitted conforms")
     void emittedMandateConforms() {
         assertEquals(List.of(),
-                FidezSchemas.violationsAgainstFrozenV3(FidezSchemas.MANDATE, read("demo/output/mandate.json")));
+                FidezSchemas.violationsAgainstFrozenV3(FidezSchemas.MANDATE, corpus("mandate.json")));
     }
 
     @Test
@@ -179,7 +192,7 @@ class EmittedArtifactSchemaConformanceTest {
     @Test
     @DisplayName("the acta sub-objects validate standalone against their own schemas")
     void subObjectsConformStandalone() {
-        JsonNode acta = read("demo/output/acta3.json");
+        JsonNode acta = corpus("acta3.json");
         assertEquals(List.of(), FidezSchemas.violationsAgainstFrozenV3(FidezSchemas.MANDATE_SNAPSHOT, acta.get("mandateSnapshot")));
         assertEquals(List.of(), FidezSchemas.violationsAgainstFrozenV3(FidezSchemas.ACTION_EVENT_CORE, acta.get("event")));
         assertEquals(List.of(), FidezSchemas.violationsAgainstFrozenV3(FidezSchemas.LEDGER_EFFECT, acta.get("ledgerEffect")));
@@ -215,7 +228,7 @@ class EmittedArtifactSchemaConformanceTest {
     @Test
     @DisplayName("FIRES: one field of the WRONG TYPE is rejected and the field is named")
     void rejectsAFieldOfTheWrongType() {
-        ObjectNode broken = (ObjectNode) read("demo/output/acta3.json").deepCopy();
+        ObjectNode broken = (ObjectNode) corpus("acta3.json").deepCopy();
         broken.put("chainSeq", "3");   // the real acta carries the integer 3
         List<String> violations = FidezSchemas.violationsAgainstFrozenV3(FidezSchemas.ACTA, broken);
         assertFalse(violations.isEmpty(), "a string where an integer belongs was ACCEPTED");
@@ -226,7 +239,7 @@ class EmittedArtifactSchemaConformanceTest {
     @Test
     @DisplayName("FIRES: one REQUIRED field missing is rejected and the field is named")
     void rejectsAMissingRequiredField() {
-        ObjectNode broken = (ObjectNode) read("demo/output/acta3.json").deepCopy();
+        ObjectNode broken = (ObjectNode) corpus("acta3.json").deepCopy();
         broken.remove("actaSalt");
         List<String> violations = FidezSchemas.violationsAgainstFrozenV3(FidezSchemas.ACTA, broken);
         assertFalse(violations.isEmpty(), "an acta missing actaSalt was ACCEPTED");
@@ -237,7 +250,7 @@ class EmittedArtifactSchemaConformanceTest {
     @Test
     @DisplayName("FIRES: an UNDECLARED extra field is rejected - this is what catches an added field")
     void rejectsAnUndeclaredField() {
-        ObjectNode broken = (ObjectNode) read("demo/output/acta3.json").deepCopy();
+        ObjectNode broken = (ObjectNode) corpus("acta3.json").deepCopy();
         broken.put("settlementFinalityAt", "2026-09-20T00:00:00Z");
         List<String> violations = FidezSchemas.violationsAgainstFrozenV3(FidezSchemas.ACTA, broken);
         assertFalse(violations.isEmpty(), "an acta with an extra field was ACCEPTED");
@@ -248,7 +261,7 @@ class EmittedArtifactSchemaConformanceTest {
     @Test
     @DisplayName("FIRES: a format-version BUMP is rejected - the drift detector this whole slice exists for")
     void rejectsAFormatVersionBump() {
-        ObjectNode broken = (ObjectNode) read("demo/output/acta3.json").deepCopy();
+        ObjectNode broken = (ObjectNode) corpus("acta3.json").deepCopy();
         broken.put("actaFormatVersion", "agent-notary-acta/v5");
         List<String> violations = FidezSchemas.violationsAgainstFrozenV3(FidezSchemas.ACTA, broken);
         assertFalse(violations.isEmpty(),
@@ -260,7 +273,7 @@ class EmittedArtifactSchemaConformanceTest {
     @Test
     @DisplayName("FIRES: a malformed timestamp is rejected - proves format assertions are ON, not annotations")
     void rejectsAMalformedTimestamp() {
-        ObjectNode broken = (ObjectNode) read("demo/output/acta3.json").deepCopy();
+        ObjectNode broken = (ObjectNode) corpus("acta3.json").deepCopy();
         broken.put("notaryTimestamp", "the nineteenth of September");
         List<String> violations = FidezSchemas.violationsAgainstFrozenV3(FidezSchemas.ACTA, broken);
         assertFalse(violations.isEmpty(),
@@ -273,7 +286,7 @@ class EmittedArtifactSchemaConformanceTest {
     @Test
     @DisplayName("FIRES: a verdict code that is not a value-free token is rejected")
     void rejectsAFreeTextVerdictCode() {
-        ObjectNode verdict = (ObjectNode) read("demo/output/acta3.json").get("verdicts").get(2).deepCopy();
+        ObjectNode verdict = (ObjectNode) corpus("acta3.json").get("verdicts").get(2).deepCopy();
         assertEquals("PER_TRANSACTION_MAX_EXCEEDED", verdict.get("code").asText(),
                 "fixture drift: acta3 verdict #3 is no longer the per-transaction violation");
         verdict.put("code", "amount 15000 > limit 10000");
@@ -306,7 +319,7 @@ class EmittedArtifactSchemaConformanceTest {
     @Test
     @DisplayName("the CURRENT set REFUSES the stored v3 corpus, and that is the right answer")
     void theCurrentSetRefusesTheStoredV3Corpus() {
-        List<String> violations = FidezSchemas.violations(FidezSchemas.ACTA, read("demo/output/acta3.json"));
+        List<String> violations = FidezSchemas.violations(FidezSchemas.ACTA, corpus("acta3.json"));
         assertFalse(violations.isEmpty(),
                 "demo/output/acta3.json is a v3 acta and the current schema set describes v4. If the "
                         + "current set ACCEPTS it, the const and the added signed fields are not being "

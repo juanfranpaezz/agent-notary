@@ -1,0 +1,23 @@
+{
+    "mandateId":  "mandate-1",
+    "version":  1,
+    "previousVersion":  null,
+    "principalId":  "acme-corp",
+    "agentId":  "agent-007",
+    "validFrom":  "2026-01-01T00:00:00Z",
+    "validUntil":  "2027-01-01T00:00:00Z",
+    "perTransactionMaxMinor":  10000,
+    "perDayMaxMinor":  25000,
+    "allowedCurrencies":  [
+                              "USD"
+                          ],
+    "counterpartyAllowList":  [
+
+                              ],
+    "counterpartyDenyList":  [
+                                 "blocked-vendor"
+                             ],
+    "approvalRequiredThresholdMinor":  null,
+    "openingBalanceMinor":  100000,
+    "createdAt":  "2026-09-19T17:56:14.130856100Z"
+}

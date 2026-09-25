@@ -42,7 +42,10 @@ public class IngestController {
     /**
      * FIX 1 of 2026-09-24: the request reached here only with a valid API key ({@code ApiKeyAuthFilter},
      * 401 otherwise). The principal of the mandate the action is witnessed under - the principal the acta
-     * will carry - must be the key's; otherwise 403 and nothing is posted, signed or stored.
+     * will carry - must be the key's; otherwise nothing is posted, signed or stored. ROUND 3 of 2026-09-24 (round-2
+     * gate residual "existence oracle"): that refusal is the SAME {@code 404 MANDATE_NOT_FOUND}, byte for byte, as for
+     * a mandate id that does not exist. It used to be {@code 403}, so the status told a key holder whether another
+     * principal's mandate id existed, although every read hides that.
      *
      * <p>ROUND 2 of 2026-09-24 (gate AMEND-84 finding 3d): an action naming a mandate id that does not exist
      * is refused {@code 404 MANDATE_NOT_FOUND} over HTTP, before anything is signed or any clientActionRef is
@@ -58,20 +61,29 @@ public class IngestController {
                              @RequestAttribute(ApiKeyAuthFilter.AUTHENTICATED_PRINCIPAL) String principal) {
         if (request != null && request.mandateId() != null) {
             if (isWellFormedAndPresent(request.mandateId()) && mandateRegistry.latest(request.mandateId()).isEmpty()) {
-                throw new IngestRefusedException(MANDATE_NOT_FOUND, MANDATE_NOT_FOUND + ": no mandate with this id "
-                        + "is registered. Register the mandate first. Nothing was posted, signed or stored, and no "
-                        + "clientActionRef was reserved.", 404);
+                throw mandateNotFound();
             }
-            mandateRegistry.findVersion(request.mandateId(), request.mandateVersion())
-                    .ifPresent(m -> ApiKeyAuthFilter.requireBound(principal, m.principalId()));
-            mandateRegistry.latest(request.mandateId())
-                    .ifPresent(m -> ApiKeyAuthFilter.requireBound(principal, m.principalId()));
+            boolean anotherPrincipals = mandateRegistry.findVersion(request.mandateId(), request.mandateVersion())
+                    .filter(m -> !java.util.Objects.equals(principal, m.principalId())).isPresent()
+                    || mandateRegistry.latest(request.mandateId())
+                    .filter(m -> !java.util.Objects.equals(principal, m.principalId())).isPresent();
+            if (anotherPrincipals) {
+                throw mandateNotFound();
+            }
         }
         return actaStore.ingest(request);
     }
 
-    /** Refusal code: the action names a mandate id no mandate is registered under (HTTP 404). */
+    /** Refusal code: the action names a mandate id no mandate is registered under, or one registered under
+     *  another principal (HTTP 404 either way, identical body). */
     public static final String MANDATE_NOT_FOUND = "MANDATE_NOT_FOUND";
+
+    /** The one refusal for "unknown" and "not yours": built in one place so the two can never drift apart. */
+    private static IngestRefusedException mandateNotFound() {
+        return new IngestRefusedException(MANDATE_NOT_FOUND, MANDATE_NOT_FOUND + ": no mandate with this id "
+                + "is registered. Register the mandate first. Nothing was posted, signed or stored, and no "
+                + "clientActionRef was reserved.", 404);
+    }
 
     /** Non-blank and well-formed UTF-16 (no unpaired surrogate): anything else is the store's 400 to give. */
     private static boolean isWellFormedAndPresent(String s) {
