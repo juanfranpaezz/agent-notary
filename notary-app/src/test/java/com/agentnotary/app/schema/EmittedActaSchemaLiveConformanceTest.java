@@ -235,8 +235,15 @@ class EmittedActaSchemaLiveConformanceTest {
             assertNotNull(in, "fidez-acta.schema.json is not on the classpath at all");
             schema = FidezSchemas.mapper().readTree(in);
         }
-        assertEquals(ActaCanonical.ACTA_FORMAT_VERSION,
-                schema.at("/properties/actaFormatVersion/const").asText(),
+        // FLAGGED EDIT, four-controls Run 1 (dec-189, 2026-09-25): this build now signs TWO formats,
+        // v4 (every control-free acta, byte-identical) and v5 (an acta whose mandate declares a control).
+        // The pin moved from a one-value const to a closed enum; the assertion stays exact: the enum
+        // must equal the set of versions this build signs, no more and no fewer. Rolling either
+        // constant back (or adding a version to only one side) still turns this red.
+        java.util.Set<String> pinned = new java.util.TreeSet<>();
+        schema.at("/properties/actaFormatVersion/enum").forEach(v -> pinned.add(v.asText()));
+        assertEquals(new java.util.TreeSet<>(java.util.Set.of(ActaCanonical.ACTA_FORMAT_VERSION,
+                        ActaCanonical.ACTA_FORMAT_VERSION_V5)), pinned,
                 "The acta schema pins one actaFormatVersion and this build signs another. One of the "
                         + "two moved without the other. THIS is the check that did not exist on "
                         + "2026-09-22, when the emitter went v3 -> v4 and every schema test stayed green.");

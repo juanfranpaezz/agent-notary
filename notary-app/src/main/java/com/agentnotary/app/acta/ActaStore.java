@@ -18,6 +18,7 @@ import com.agentnotary.core.model.Mandate;
 import com.agentnotary.core.model.RailConfirmation;
 import com.agentnotary.core.sign.NotarySigner;
 import com.agentnotary.core.verifier.InvariantVerifier;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -29,6 +30,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -84,6 +86,20 @@ public final class ActaStore {
     private final LedgerBook ledgerBook;
     private final NotarySigner signer;
     private final long maxTimestampSkewSeconds;
+
+    /** The notary clock (four-controls Run 1, manifest D-C). {@link Clock#systemUTC()} unless a
+     *  {@code Clock} bean is defined; injectable so a test can plant 23:50 / 00:10 receive times.
+     *  Every receive-time rule reads it exactly once per ingest, as before. */
+    private final Clock clock;
+
+    /** N7 "destinatario nuevo" (four-controls Run 1, dec-189): the (principal, mandate id, counterparty)
+     *  triples, normalised, that appeared in an acta which passed BOTH MANDATE_RESPECTED and
+     *  APPROVAL_VALID. Read before an acta is built; written after, and only on that double pass, so a
+     *  failed first payment never "launders" a payee. Kept for every known-mandate acta whether or not
+     *  the mandate declares the control (a flag turned on in v2 still sees v1's approved payees).
+     *  IN MEMORY like every other store here: a restart empties it, so every counterparty reads NEW
+     *  again (over-flags, the safe direction). See README Limits. */
+    private final java.util.Set<String> counterpartiesSeenUnderMandate = ConcurrentHashMap.newKeySet();
 
     private final List<ActaRecord> actas = new CopyOnWriteArrayList<>();
     private final Map<String, ActaRecord> byId = new ConcurrentHashMap<>();
@@ -159,9 +175,27 @@ public final class ActaStore {
         this(mandateRegistry, ledgerBook, keyManager, "PT24H");
     }
 
+    /** Arity before the injectable clock (2026-09-25): the system UTC clock. */
+    public ActaStore(MandateRegistry mandateRegistry, LedgerBook ledgerBook, NotaryKeyManager keyManager,
+                     String maxTimestampSkewIso) {
+        this(mandateRegistry, ledgerBook, keyManager, maxTimestampSkewIso, Clock.systemUTC());
+    }
+
+    /** Spring: uses a {@code Clock} bean when one exists (CoreBeansConfig defines the system UTC clock),
+     *  else the system UTC clock. */
     @Autowired
     public ActaStore(MandateRegistry mandateRegistry, LedgerBook ledgerBook, NotaryKeyManager keyManager,
-                     @Value("${agent-notary.max-timestamp-skew:PT24H}") String maxTimestampSkewIso) {
+                     @Value("${agent-notary.max-timestamp-skew:PT24H}") String maxTimestampSkewIso,
+                     ObjectProvider<Clock> clockProvider) {
+        this(mandateRegistry, ledgerBook, keyManager, maxTimestampSkewIso,
+                clockProvider.getIfAvailable(Clock::systemUTC));
+    }
+
+    /** Direct form with an explicit clock (tests plant receive times with {@code Clock.fixed} or a
+     *  mutable test clock). */
+    public ActaStore(MandateRegistry mandateRegistry, LedgerBook ledgerBook, NotaryKeyManager keyManager,
+                     String maxTimestampSkewIso, Clock clock) {
+        this.clock = java.util.Objects.requireNonNull(clock, "clock");
         this.mandateRegistry = mandateRegistry;
         this.ledgerBook = ledgerBook;
         this.signer = keyManager.signer();
@@ -471,7 +505,7 @@ public final class ActaStore {
         // (since 2026-09-17, MR-3) as the instant the mandate validity window is evaluated at -- never
         // derived from anything the caller supplied. Whole seconds since the v3 bump (PRIVACY-DESIGN A4);
         // the SAME value is embedded in the acta and used for every rule, so stored == hashed == evaluated.
-        Instant receivedAt = ActaCanonical.toNotarySecond(Instant.now());
+        Instant receivedAt = ActaCanonical.toNotarySecond(clock.instant());
         Instant occurredAt = request.occurredAt() != null ? request.occurredAt() : receivedAt;
 
         ActionEventCore event = new ActionEventCore(request.actionType(), request.counterpartyId(),
@@ -546,6 +580,14 @@ public final class ActaStore {
             cumulativeDayTotal = Math.max(event.amountMinor(), 0L);
         }
 
+        // N7 (four-controls Run 1): read the seen-registry BEFORE building. The observation is only
+        // recorded (and only moves the acta to v5) when the mandate declares the control.
+        String counterpartySeenKey = mandateOrNull == null ? null
+                : counterpartySeenKey(mandateOrNull.principalId(), mandateOrNull.mandateId(), event.counterpartyId());
+        Boolean counterpartyNewUnderMandate =
+                mandateOrNull != null && Boolean.TRUE.equals(mandateOrNull.newCounterpartyRequiresApproval())
+                        ? !counterpartiesSeenUnderMandate.contains(counterpartySeenKey) : null;
+
         long seq = chainSeq.incrementAndGet();
         String previousHash = currentChainHead();
 
@@ -559,7 +601,7 @@ public final class ActaStore {
                 // intent it is supposed to corroborate. No rail adapter exists yet, so nothing here can
                 // produce NOTARY_FETCHED - stated in the README rather than implied by a constant.
                 ActaCanonical.EVIDENCE_SOURCE_CLIENT_SUPPLIED,
-                clientActionRef);
+                clientActionRef, counterpartyNewUnderMandate);
 
         // Register the ids as witnessed AFTER building, so this acta itself is the first user, and every
         // LATER one carrying the same id is refused. Registration happens whether or not this acta
@@ -582,9 +624,28 @@ public final class ActaStore {
             actaIdByIngestFingerprint.putIfAbsent(ingestFingerprint, actaId);
         }
 
+        // N7: a counterparty becomes SEEN only through an acta that passed BOTH authority checks
+        // (mandate respected AND approval valid). Witness mode: nothing here refuses or un-posts.
+        if (counterpartySeenKey != null && verdictPassed(acta, InvariantVerifier.MANDATE_RESPECTED)
+                && verdictPassed(acta, InvariantVerifier.APPROVAL_VALID)) {
+            counterpartiesSeenUnderMandate.add(counterpartySeenKey);
+        }
+
         actas.add(acta);
         byId.put(actaId, acta);
         return acta;
+    }
+
+    private static boolean verdictPassed(ActaRecord acta, String rule) {
+        return acta.verdicts().stream().anyMatch(v -> rule.equals(v.rule()) && v.pass());
+    }
+
+    /** N7 key: normalised principal, mandate id (every version), normalised counterparty, each
+     *  length-prefixed so no two distinct triples share a key. */
+    static String counterpartySeenKey(String principalId, String mandateId, String counterpartyId) {
+        return ActaCanonical.encodeField(InvariantVerifier.normalizeId(principalId))
+                + ActaCanonical.encodeField(mandateId)
+                + ActaCanonical.encodeField(InvariantVerifier.normalizeId(counterpartyId));
     }
 
     /** Refuses a missing mandatory field BEFORE any ledger mutation. */

@@ -78,7 +78,29 @@ public record ActaRecord(
         String actaSalt,
         String evidenceSource,
         Instant bodyErasedAt,
-        String clientActionRefOrNull) {
+        String clientActionRefOrNull,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Boolean counterpartyNewUnderMandate) {
+
+    /** Arity before the four controls (2026-09-25): an {@code agent-notary-acta/v4} record, which
+     *  carries no control observation. {@code counterpartyNewUnderMandate} (N7, v5 only) is the
+     *  notary's own observation, taken before this acta, that no earlier acta under the same mandate id
+     *  and principal naming this counterparty passed both MANDATE_RESPECTED and APPROVAL_VALID. It is
+     *  inside the signed v5 facts tail; {@code null} on every v4 acta and omitted from its JSON. */
+    public ActaRecord(String actaId, Instant notaryTimestamp, Instant railTimestampOrNull,
+                      MandateSnapshot mandateSnapshot, ActionEventCore event, RailConfirmation railConfirmationOrNull,
+                      HumanApproval approvalOrNull, long cumulativeDayTotalMinorIncludingThis, LedgerEffect ledgerEffect,
+                      long maxTimestampSkewSeconds, List<Verdict> verdicts, String previousHash, String coreHash,
+                      String hash, String signatureAlgorithm, String signatureBase64, String notaryPublicKeyBase64,
+                      String evidenceGrade, long chainSeq, String actaFormatVersion, boolean approvalFirstUse,
+                      boolean railTransactionFirstUse, String actaSalt, String evidenceSource, Instant bodyErasedAt,
+                      String clientActionRefOrNull) {
+        this(actaId, notaryTimestamp, railTimestampOrNull, mandateSnapshot, event, railConfirmationOrNull,
+                approvalOrNull, cumulativeDayTotalMinorIncludingThis, ledgerEffect, maxTimestampSkewSeconds, verdicts,
+                previousHash, coreHash, hash, signatureAlgorithm, signatureBase64, notaryPublicKeyBase64,
+                evidenceGrade, chainSeq, actaFormatVersion, approvalFirstUse, railTransactionFirstUse, actaSalt,
+                evidenceSource, bodyErasedAt, clientActionRefOrNull, null);
+    }
 
     public boolean allPass() {
         return verdicts.stream().allMatch(Verdict::pass);

@@ -28,7 +28,26 @@ public record Mandate(
         Long approvalRequiredThresholdMinor,
         Set<String> approverAllowList,
         long openingBalanceMinor,
-        Instant createdAt) {
+        Instant createdAt,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Boolean newCounterpartyRequiresApproval) {
+
+    /** N7 (four-controls Run 1): {@code false} is stored as {@code null} (OFF), see MandateSnapshot. */
+    public Mandate {
+        newCounterpartyRequiresApproval = Boolean.TRUE.equals(newCounterpartyRequiresApproval) ? Boolean.TRUE : null;
+    }
+
+    /** Arity before the four controls (2026-09-25): declares no control. */
+    public Mandate(String mandateId, int version, Integer previousVersion, String principalId, String agentId,
+                   Instant validFrom, Instant validUntil, long perTransactionMaxMinor, long perDayMaxMinor,
+                   Set<String> allowedCurrencies, Set<String> counterpartyAllowList,
+                   Set<String> counterpartyDenyList, Long approvalRequiredThresholdMinor,
+                   Set<String> approverAllowList, long openingBalanceMinor, Instant createdAt) {
+        this(mandateId, version, previousVersion, principalId, agentId, validFrom, validUntil,
+                perTransactionMaxMinor, perDayMaxMinor, allowedCurrencies, counterpartyAllowList,
+                counterpartyDenyList, approvalRequiredThresholdMinor, approverAllowList, openingBalanceMinor,
+                createdAt, null);
+    }
 
     /** Legacy arity (no {@code approverAllowList}), kept so callers and fixtures written before
      *  2026-09-22 keep compiling. It registers an EMPTY approver allow-list, which authorises NOBODY:
@@ -46,6 +65,7 @@ public record Mandate(
     public MandateSnapshot snapshot() {
         return new MandateSnapshot(mandateId, version, principalId, perTransactionMaxMinor, perDayMaxMinor,
                 allowedCurrencies, counterpartyAllowList, counterpartyDenyList,
-                approvalRequiredThresholdMinor, approverAllowList, validFrom, validUntil);
+                approvalRequiredThresholdMinor, approverAllowList, validFrom, validUntil,
+                newCounterpartyRequiresApproval);
     }
 }

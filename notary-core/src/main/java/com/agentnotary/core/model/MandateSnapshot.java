@@ -41,9 +41,34 @@ public record MandateSnapshot(
         Long approvalRequiredThresholdMinor,
         Set<String> approverAllowList,
         Instant validFrom,
-        Instant validUntil) {
+        Instant validUntil,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Boolean newCounterpartyRequiresApproval) {
 
+    /** N7 "destinatario nuevo" (four-controls Run 1, dec-189, 2026-09-25): {@code true} means a first
+     *  payment to a counterparty never seen under this mandate needs a human approval. {@code false} and
+     *  {@code null} both mean OFF and are stored as {@code null}, so a mandate that does not use the
+     *  control emits the unchanged {@code agent-notary-acta/v4} bytes (the key is omitted, never
+     *  written as {@code null} or {@code false}). */
     public MandateSnapshot {
         approverAllowList = approverAllowList == null ? Set.of() : Set.copyOf(approverAllowList);
+        newCounterpartyRequiresApproval = Boolean.TRUE.equals(newCounterpartyRequiresApproval) ? Boolean.TRUE : null;
+    }
+
+    /** Arity before the four controls (2026-09-25): declares no control. */
+    public MandateSnapshot(String mandateId, int version, String principalId, long perTransactionMaxMinor,
+                           long perDayMaxMinor, Set<String> allowedCurrencies, Set<String> counterpartyAllowList,
+                           Set<String> counterpartyDenyList, Long approvalRequiredThresholdMinor,
+                           Set<String> approverAllowList, Instant validFrom, Instant validUntil) {
+        this(mandateId, version, principalId, perTransactionMaxMinor, perDayMaxMinor, allowedCurrencies,
+                counterpartyAllowList, counterpartyDenyList, approvalRequiredThresholdMinor, approverAllowList,
+                validFrom, validUntil, null);
+    }
+
+    /** {@code true} iff this snapshot declares at least one of the four-controls fields, which is what
+     *  moves an acta from {@code agent-notary-acta/v4} to {@code agent-notary-acta/v5}. Run 1 has one
+     *  such field. Not a JSON property (not a bean-style name). */
+    public boolean declaresAnyControl() {
+        return newCounterpartyRequiresApproval != null;
     }
 }

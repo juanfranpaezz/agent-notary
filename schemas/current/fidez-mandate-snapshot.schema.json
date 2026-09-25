@@ -20,6 +20,10 @@
     "approverAllowList"
   ],
   "properties": {
+    "newCounterpartyRequiresApproval": {
+      "type": "boolean",
+      "description": "Four-controls N7 destinatario nuevo (2026-09-25). OPTIONAL. true = a first payment to a counterparty never seen under this mandate needs a human approval; a breach is recorded as APPROVAL_VALID FAIL APPROVAL_MISSING_NEW_COUNTERPARTY, never blocked. Absent when off (false is normalised to absent). Present only on agent-notary-acta/v5 actas."
+    },
     "mandateId": {
       "type": "string",
       "minLength": 1

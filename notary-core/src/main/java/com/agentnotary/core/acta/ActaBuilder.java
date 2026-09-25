@@ -72,6 +72,38 @@ public final class ActaBuilder {
                                    long maxTimestampSkewSeconds, String previousHash, long chainSeq,
                                    NotarySigner signer, boolean approvalFirstUse, boolean railTransactionFirstUse,
                                    String actaSalt, String evidenceSource, String clientActionRefOrNull) {
+        return build(actaId, notaryTimestamp, railTimestampOrNull, mandateOrNull, event, railOrNull, approvalOrNull,
+                cumulativeDayTotalMinorIncludingThis, ledgerEffect, maxTimestampSkewSeconds, previousHash, chainSeq,
+                signer, approvalFirstUse, railTransactionFirstUse, actaSalt, evidenceSource, clientActionRefOrNull,
+                null);
+    }
+
+    /**
+     * The full form since the four controls (Run 1, dec-189, 2026-09-25).
+     *
+     * @param counterpartyNewUnderMandateOrNull the notary's own observation for N7 "destinatario nuevo":
+     *        {@code true} when no earlier acta under the same mandate id and principal naming this
+     *        counterparty passed both MANDATE_RESPECTED and APPROVAL_VALID. Read ONLY when the mandate
+     *        declares {@code newCounterpartyRequiresApproval}; ignored (and not recorded) otherwise. When
+     *        the mandate declares it and the caller passes {@code null} (a caller with no chain knowledge,
+     *        e.g. the convenience overloads), it is treated as {@code true} - the fail-closed reading:
+     *        without a history, every counterparty is new. The ingest path always passes the real value.
+     */
+    public static ActaRecord build(String actaId, Instant notaryTimestamp, Instant railTimestampOrNull,
+                                   MandateSnapshot mandateOrNull, ActionEventCore event,
+                                   RailConfirmation railOrNull, HumanApproval approvalOrNull,
+                                   long cumulativeDayTotalMinorIncludingThis, LedgerEffect ledgerEffect,
+                                   long maxTimestampSkewSeconds, String previousHash, long chainSeq,
+                                   NotarySigner signer, boolean approvalFirstUse, boolean railTransactionFirstUse,
+                                   String actaSalt, String evidenceSource, String clientActionRefOrNull,
+                                   Boolean counterpartyNewUnderMandateOrNull) {
+
+        // v5 iff the mandate declares a control; v4 (byte-identical to before) otherwise.
+        boolean declaresControl = mandateOrNull != null && mandateOrNull.declaresAnyControl();
+        String actaFormatVersion = declaresControl ? ActaCanonical.ACTA_FORMAT_VERSION_V5
+                : ActaCanonical.ACTA_FORMAT_VERSION;
+        Boolean counterpartyNewUnderMandate = !declaresControl ? null
+                : (counterpartyNewUnderMandateOrNull == null ? Boolean.TRUE : counterpartyNewUnderMandateOrNull);
 
         // Invariant 3/4 need a non-null MandateSnapshot to evaluate their sub-rules; when the mandate is
         // unknown, mandateRespected() itself reports MANDATE_VERSION_UNKNOWN - but the hash still needs a
@@ -98,7 +130,7 @@ public final class ActaBuilder {
                 InvariantVerifier.mandateRespected(mandateOrNull, event, cumulativeDayTotalMinorIncludingThis,
                         notarySecond, maxTimestampSkewSeconds, ledgerEffect),
                 InvariantVerifier.approvalPresentWhenRequired(mandateOrNull, event, approvalOrNull, approvalFirstUse,
-                        notarySecond),
+                        notarySecond, Boolean.TRUE.equals(counterpartyNewUnderMandate)),
                 railMatch,
                 // CC-6 / finding C: the stored verdict is an explicit "not checked here" marker, never a
                 // self-comparison dressed as a passed check. Since 2026-09-17 20:25 (open item O8) it also
@@ -113,25 +145,25 @@ public final class ActaBuilder {
         String evidenceGrade = (railOrNull != null && railMatch.pass()) ? "ATTESTED" : "DECLARED";
 
         ActaCanonical.SignedAttributes attributes = new ActaCanonical.SignedAttributes(
-                ActaCanonical.ACTA_FORMAT_VERSION, evidenceGrade, chainSeq, signer.algorithm(),
+                actaFormatVersion, evidenceGrade, chainSeq, signer.algorithm(),
                 approvalFirstUse, railTransactionFirstUse, actaSalt, evidenceSource, null, clientActionRefOrNull);
 
         String facts = ActaCanonical.canonicalFacts(actaId, notarySecond, railSecond, mandateForFacts,
                 event, railOrNull, approvalOrNull, cumulativeDayTotalMinorIncludingThis, ledgerEffect,
-                maxTimestampSkewSeconds, attributes);
+                maxTimestampSkewSeconds, attributes, counterpartyNewUnderMandate);
         String coreHash = ActaCanonical.coreHash(facts);
 
         // PRIVACY-DESIGN change A2: the sealed hash commits to the DIGEST of the verdicts, not their text.
         String verdictsDigest = ActaCanonical.canonicalVerdictsDigest(verdicts);
         String sealedHash = ActaCanonical.sealedHash(previousHash, coreHash, verdictsDigest);
-        byte[] signature = signer.sign(ActaCanonical.signatureMessage(sealedHash));
+        byte[] signature = signer.sign(ActaCanonical.signatureMessage(actaFormatVersion, sealedHash));
 
         return new ActaRecord(actaId, notarySecond, railSecond, mandateForFacts, event, railOrNull,
                 approvalOrNull, cumulativeDayTotalMinorIncludingThis, ledgerEffect, maxTimestampSkewSeconds,
                 verdicts, previousHash, coreHash, sealedHash, signer.algorithm(),
                 Base64.getEncoder().encodeToString(signature), signer.publicKeyBase64(), evidenceGrade, chainSeq,
-                ActaCanonical.ACTA_FORMAT_VERSION, approvalFirstUse, railTransactionFirstUse,
-                actaSalt, evidenceSource, null, clientActionRefOrNull);
+                actaFormatVersion, approvalFirstUse, railTransactionFirstUse,
+                actaSalt, evidenceSource, null, clientActionRefOrNull, counterpartyNewUnderMandate);
     }
 
     private static MandateSnapshot absentMandateSnapshot(ActionEventCore event) {

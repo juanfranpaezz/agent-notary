@@ -24,7 +24,20 @@ public record MandateRequest(
         Set<String> counterpartyDenyList,
         Long approvalRequiredThresholdMinor,
         Set<String> approverAllowList,
-        long openingBalanceMinor) {
+        long openingBalanceMinor,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Boolean newCounterpartyRequiresApproval) {
+
+    /** Arity before the four controls (2026-09-25): declares no control ({@code null} = N7 off). */
+    public MandateRequest(String principalId, String agentId, Instant validFrom, Instant validUntil,
+                          long perTransactionMaxMinor, long perDayMaxMinor, Set<String> allowedCurrencies,
+                          Set<String> counterpartyAllowList, Set<String> counterpartyDenyList,
+                          Long approvalRequiredThresholdMinor, Set<String> approverAllowList,
+                          long openingBalanceMinor) {
+        this(principalId, agentId, validFrom, validUntil, perTransactionMaxMinor, perDayMaxMinor,
+                allowedCurrencies, counterpartyAllowList, counterpartyDenyList, approvalRequiredThresholdMinor,
+                approverAllowList, openingBalanceMinor, null);
+    }
 
     /** Legacy arity (2026-09-22), kept so every caller and fixture written before the approver
      *  allow-list existed keeps compiling. It registers an EMPTY allow-list, which authorises NOBODY:

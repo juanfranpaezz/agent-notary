@@ -84,7 +84,7 @@ public final class MandateRegistry {
                 validFrom, request.validUntil(), request.perTransactionMaxMinor(), request.perDayMaxMinor(),
                 copyOf(request.allowedCurrencies()), copyOf(request.counterpartyAllowList()),
                 copyOf(request.counterpartyDenyList()), request.approvalRequiredThresholdMinor(),
-                copyOf(request.approverAllowList()), request.openingBalanceMinor(), registeredAt);
+                copyOf(request.approverAllowList()), request.openingBalanceMinor(), registeredAt, request.newCounterpartyRequiresApproval());
         versionsById.put(mandateId, new CopyOnWriteArrayList<>(List.of(mandate)));
         return mandate;
     }
@@ -122,7 +122,7 @@ public final class MandateRegistry {
                 previous.perTransactionMaxMinor(), previous.perDayMaxMinor(), previous.allowedCurrencies(),
                 previous.counterpartyAllowList(), previous.counterpartyDenyList(),
                 previous.approvalRequiredThresholdMinor(), previous.approverAllowList(),
-                previous.openingBalanceMinor(), previous.createdAt());
+                previous.openingBalanceMinor(), previous.createdAt(), previous.newCounterpartyRequiresApproval());
         versions.set(previousIndex, closedPrevious);
 
         Mandate next = new Mandate(mandateId, previous.version() + 1, previous.version(), request.principalId(),
@@ -130,7 +130,7 @@ public final class MandateRegistry {
                 request.perDayMaxMinor(), copyOf(request.allowedCurrencies()),
                 copyOf(request.counterpartyAllowList()), copyOf(request.counterpartyDenyList()),
                 request.approvalRequiredThresholdMinor(), copyOf(request.approverAllowList()),
-                request.openingBalanceMinor(), amendedAt);
+                request.openingBalanceMinor(), amendedAt, request.newCounterpartyRequiresApproval());
         versions.add(next);
         return next;
     }

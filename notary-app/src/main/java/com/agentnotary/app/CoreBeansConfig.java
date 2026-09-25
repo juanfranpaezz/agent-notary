@@ -2,6 +2,7 @@ package com.agentnotary.app;
 
 import com.agentnotary.core.ledger.LedgerBook;
 import com.agentnotary.core.mandate.MandateRegistry;
+import java.time.Clock;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -21,5 +22,12 @@ public class CoreBeansConfig {
     @Bean
     public LedgerBook ledgerBook() {
         return new LedgerBook();
+    }
+
+    /** The notary clock ActaStore reads receive times from (four-controls Run 1, manifest D-C).
+     *  Production: the system UTC clock, i.e. the behaviour before the clock was injectable. */
+    @Bean
+    public Clock notaryClock() {
+        return Clock.systemUTC();
     }
 }

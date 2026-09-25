@@ -125,6 +125,19 @@ public final class ActaCanonical {
     /** Domain-separation prefix for the signed message, bumped in lockstep with the format version. */
     public static final String SIGNATURE_DOMAIN = "agent-notary:acta:v4:";
 
+    /** Four-controls Run 1 (dec-189, 2026-09-25). An acta is sealed in v5 ONLY when its mandate snapshot
+     *  declares at least one control field ({@link MandateSnapshot#declaresAnyControl()}); every other
+     *  acta stays {@link #ACTA_FORMAT_VERSION} (v4), byte for byte. v5 = the v4 facts plus a tagged
+     *  tail (the control fields of the snapshot and the notary's control observations), signed under
+     *  its own domain {@link #SIGNATURE_DOMAIN_V5}. */
+    public static final String ACTA_FORMAT_VERSION_V5 = "agent-notary-acta/v5";
+
+    /** Signature domain for v5 actas: a v4 signature can never be replayed onto a v5 message. */
+    public static final String SIGNATURE_DOMAIN_V5 = "agent-notary:acta:v5:";
+
+    /** First element of the v5 facts tail, so the tail is self-describing inside the hashed string. */
+    public static final String V5_CONTROLS_TAIL_TAG = "v5-controls";
+
     /** The acta salt is 256 bits, rendered as 64 lowercase hex characters. */
     public static final int ACTA_SALT_BYTES = 32;
 
@@ -213,14 +226,34 @@ public final class ActaCanonical {
                 new SignedAttributes(record.actaFormatVersion(), record.evidenceGrade(), record.chainSeq(),
                         record.signatureAlgorithm(), record.approvalFirstUse(), record.railTransactionFirstUse(),
                         record.actaSalt(), record.evidenceSource(), record.bodyErasedAt(),
-                        record.clientActionRefOrNull()));
+                        record.clientActionRefOrNull()), record.counterpartyNewUnderMandate());
     }
 
+    /** The v4 form (no control observation). Emits the v5 tail only if {@code attributes} declares v5. */
     public static String canonicalFacts(String actaId, Instant notaryTimestamp, Instant railTimestampOrNull,
                                         MandateSnapshot mandate, ActionEventCore event, RailConfirmation railOrNull,
                                         HumanApproval approvalOrNull, long cumulativeDayTotalMinorIncludingThis,
                                         LedgerEffect ledgerEffect, long maxTimestampSkewSeconds,
                                         SignedAttributes attributes) {
+        return canonicalFacts(actaId, notaryTimestamp, railTimestampOrNull, mandate, event, railOrNull,
+                approvalOrNull, cumulativeDayTotalMinorIncludingThis, ledgerEffect, maxTimestampSkewSeconds,
+                attributes, null);
+    }
+
+    /**
+     * The full form. For a v4 acta the output is exactly the pre-2026-09-25 string (guarded by
+     * {@code ControlFreeByteIdentityGoldenTest}). For a v5 acta ({@code attributes.actaFormatVersion()}
+     * equal to {@link #ACTA_FORMAT_VERSION_V5}) a tail is appended AFTER every v4 field: the tag
+     * {@link #V5_CONTROLS_TAIL_TAG}, the snapshot's {@code newCounterpartyRequiresApproval}, and the
+     * notary-observed {@code counterpartyNewUnderMandate}. The tail is keyed on the declared format, so
+     * {@link #formatRejectionReasonOrNull} is what refuses a v4 record carrying control fields (which
+     * this method would not hash) and a v5 record missing them.
+     */
+    public static String canonicalFacts(String actaId, Instant notaryTimestamp, Instant railTimestampOrNull,
+                                        MandateSnapshot mandate, ActionEventCore event, RailConfirmation railOrNull,
+                                        HumanApproval approvalOrNull, long cumulativeDayTotalMinorIncludingThis,
+                                        LedgerEffect ledgerEffect, long maxTimestampSkewSeconds,
+                                        SignedAttributes attributes, Boolean counterpartyNewUnderMandateOrNull) {
         StringBuilder sb = new StringBuilder();
 
         // The salt goes FIRST (PRIVACY-DESIGN A1): everything after it is prefixed by 256 unguessable
@@ -301,6 +334,15 @@ public final class ActaCanonical {
         field(sb, attributes.bodyErasedAtOrNull());
         field(sb, attributes.clientActionRefOrNull());
 
+        // v5 tail (four-controls Run 1). Never emitted for v4, so v4 facts are unchanged.
+        if (ACTA_FORMAT_VERSION_V5.equals(attributes.actaFormatVersion())) {
+            field(sb, V5_CONTROLS_TAIL_TAG);
+            field(sb, mandate.newCounterpartyRequiresApproval() == null ? null
+                    : String.valueOf(mandate.newCounterpartyRequiresApproval()));
+            field(sb, counterpartyNewUnderMandateOrNull == null ? null
+                    : String.valueOf(counterpartyNewUnderMandateOrNull));
+        }
+
         return sb.toString();
     }
 
@@ -354,6 +396,13 @@ public final class ActaCanonical {
         return (SIGNATURE_DOMAIN + sealedHash).getBytes(StandardCharsets.UTF_8);
     }
 
+    /** Format-aware form: the v5 domain for a v5 acta, the v4 domain for everything else (so every
+     *  pre-existing caller's behaviour for v4 and older records is unchanged). */
+    public static byte[] signatureMessage(String actaFormatVersion, String sealedHash) {
+        String domain = ACTA_FORMAT_VERSION_V5.equals(actaFormatVersion) ? SIGNATURE_DOMAIN_V5 : SIGNATURE_DOMAIN;
+        return (domain + sealedHash).getBytes(StandardCharsets.UTF_8);
+    }
+
     /** {@code null} when the record's declared format is the one this build signs and verifies;
      *  otherwise a caller-printable reason why it is refused. An unknown format is never re-hashed. */
     public static String formatRejectionReasonOrNull(ActaRecord record) {
@@ -383,9 +432,29 @@ public final class ActaCanonical {
                     + "under a mandate registered to another principal and verified OVERALL=PASS. "
                     + "Re-notarize the action with this build (expected format " + ACTA_FORMAT_VERSION + ").";
         }
-        if (!ACTA_FORMAT_VERSION.equals(declared)) {
+        boolean v4 = ACTA_FORMAT_VERSION.equals(declared);
+        boolean v5 = ACTA_FORMAT_VERSION_V5.equals(declared);
+        if (!v4 && !v5) {
             return "ACTA_FORMAT_UNSUPPORTED: acta declares format " + declared + " but this build signs and "
-                    + "verifies " + ACTA_FORMAT_VERSION + " only. Re-notarize the action with this build.";
+                    + "verifies " + ACTA_FORMAT_VERSION + " and " + ACTA_FORMAT_VERSION_V5 + " only. "
+                    + "Re-notarize the action with this build.";
+        }
+        // Four-controls Run 1: the v5 tail is hashed only when the record declares v5, so the pairing
+        // format <-> control fields is checked HERE, before any re-hash.
+        boolean snapshotDeclaresControl = record.mandateSnapshot() != null
+                && record.mandateSnapshot().declaresAnyControl();
+        boolean carriesObservation = record.counterpartyNewUnderMandate() != null;
+        if (v4 && (snapshotDeclaresControl || carriesObservation)) {
+            return "ACTA_FORMAT_UNSUPPORTED: this acta declares " + ACTA_FORMAT_VERSION + " but carries "
+                    + "four-controls fields (newCounterpartyRequiresApproval / counterpartyNewUnderMandate), "
+                    + "which " + ACTA_FORMAT_VERSION + " never signs. Those bytes are covered by no hash and "
+                    + "no signature, so the record is refused rather than re-hashed without them.";
+        }
+        if (v5 && !(snapshotDeclaresControl && carriesObservation)) {
+            return "ACTA_FORMAT_UNSUPPORTED: this acta declares " + ACTA_FORMAT_VERSION_V5 + " but lacks its "
+                    + "control tail (the mandate snapshot must declare newCounterpartyRequiresApproval=true "
+                    + "and the record must carry counterpartyNewUnderMandate). A " + ACTA_FORMAT_VERSION_V5
+                    + " acta without its tail is not one this build ever emits.";
         }
         return null;
     }

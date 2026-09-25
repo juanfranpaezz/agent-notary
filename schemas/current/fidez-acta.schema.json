@@ -1,9 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://fidez.dev/schemas/current/fidez-acta.schema.json",
-  "title": "Fidez acta (agent-notary-acta/v4)",
+  "title": "Fidez acta (agent-notary-acta/v4 and v5)",
   "description": "The signed receipt this system emits for one witnessed agent money movement. DERIVED FIELD BY FIELD FROM the three actas the system actually emitted on 2026-09-19T17:56:15Z (demo/output/acta1.json, acta2.json, acta3.json), NOT from SDK-MCP-INTERFACE-v0.md, whose section 2.7 still pins agent-notary-acta/v2 and is stale at six points.",
-  "$comment": "actaFormatVersion is a const, and that is the load-bearing line of this whole file. When somebody bumps the emitted format to v4, this check goes RED in the build instead of a document rotting silently for two days, which is exactly what happened between 2026-09-17 and 2026-09-19. additionalProperties=false does the same job for an ADDED field.",
+  "$comment": "actaFormatVersion is a closed enum (v4; v5 since 2026-09-25, only for an acta whose mandate declares a four-controls field), and that is the load-bearing line of this whole file. When somebody bumps the emitted format to v4, this check goes RED in the build instead of a document rotting silently for two days, which is exactly what happened between 2026-09-17 and 2026-09-19. additionalProperties=false does the same job for an ADDED field.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -35,6 +35,10 @@
     "clientActionRefOrNull"
   ],
   "properties": {
+    "counterpartyNewUnderMandate": {
+      "type": "boolean",
+      "description": "Four-controls N7 (2026-09-25), agent-notary-acta/v5 only, inside the signed facts tail: the notary's own observation that no earlier acta for this mandate id and principal naming this counterparty passed both MANDATE_RESPECTED and APPROVAL_VALID. Absent on v4 actas."
+    },
     "actaId": {
       "type": "string",
       "pattern": "^acta-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
@@ -135,7 +139,7 @@
       "minimum": 1
     },
     "actaFormatVersion": {
-      "const": "agent-notary-acta/v4"
+      "enum": ["agent-notary-acta/v4", "agent-notary-acta/v5"]
     },
     "approvalFirstUse": {
       "type": "boolean"

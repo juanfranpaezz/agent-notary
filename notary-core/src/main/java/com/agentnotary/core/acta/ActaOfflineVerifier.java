@@ -151,7 +151,7 @@ public final class ActaOfflineVerifier {
                 record.notaryTimestamp(), record.maxTimestampSkewSeconds(), record.ledgerEffect());
         Verdict approvalValid = InvariantVerifier.approvalPresentWhenRequired(
                 record.mandateSnapshot(), record.event(), record.approvalOrNull(), record.approvalFirstUse(),
-                record.notaryTimestamp());
+                record.notaryTimestamp(), Boolean.TRUE.equals(record.counterpartyNewUnderMandate()));
         Verdict railMatch = InvariantVerifier.railMatch(record.event(), record.railConfirmationOrNull(),
                 record.railTransactionFirstUse(), record.railTimestampOrNull());
 
@@ -347,7 +347,7 @@ public final class ActaOfflineVerifier {
             signatureDetail = "no public key file supplied";
         } else {
             byte[] signatureBytes = Base64.getDecoder().decode(record.signatureBase64());
-            boolean cryptoOk = BcMlDsaSigner.verifyStatic(ActaCanonical.signatureMessage(record.hash()),
+            boolean cryptoOk = BcMlDsaSigner.verifyStatic(ActaCanonical.signatureMessage(record.actaFormatVersion(), record.hash()),
                     signatureBytes, publicKeyX509OrNull);
             String declaredKey = record.notaryPublicKeyBase64();
             String suppliedKey = Base64.getEncoder().encodeToString(publicKeyX509OrNull);

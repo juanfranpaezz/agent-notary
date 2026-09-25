@@ -162,7 +162,7 @@ public final class ChainAuditor {
         if (publicKeyX509OrNull != null) {
             boolean signatureOk;
             try {
-                signatureOk = BcMlDsaSigner.verifyStatic(ActaCanonical.signatureMessage(r.hash()),
+                signatureOk = BcMlDsaSigner.verifyStatic(ActaCanonical.signatureMessage(r.actaFormatVersion(), r.hash()),
                         Base64.getDecoder().decode(r.signatureBase64()), publicKeyX509OrNull);
             } catch (RuntimeException e) {
                 signatureOk = false;

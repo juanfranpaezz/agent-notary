@@ -57,7 +57,8 @@ public final class ActaJson {
                     + "property, so a reader that ignored it would be verifying a DIFFERENT document "
                     + "from the one it was handed. If this acta came from a NEWER build it will declare "
                     + "a newer actaFormatVersion and must be verified by that build verifier: this one "
-                    + "signs and verifies " + ActaCanonical.ACTA_FORMAT_VERSION + " only. Original parser "
+                    + "signs and verifies " + ActaCanonical.ACTA_FORMAT_VERSION + " and "
+                    + ActaCanonical.ACTA_FORMAT_VERSION_V5 + " only. Original parser "
                     + "message: " + e.getOriginalMessage(), e);
         } catch (com.fasterxml.jackson.core.JsonParseException e) {
             String m = e.getOriginalMessage() == null ? "" : e.getOriginalMessage();

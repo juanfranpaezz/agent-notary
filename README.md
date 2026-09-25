@@ -1,4 +1,4 @@
-# Agent Notary — Phase 0, acta format `agent-notary-acta/v4`
+# Agent Notary — Phase 0, acta formats `agent-notary-acta/v4` and `agent-notary-acta/v5`
 
 Agent Notary is a **SaaS for AI agents**, not an "AI SaaS". It is a deterministic, no-model witness
 and verifier for money-moving actions an AI agent takes on behalf of a human or a company. Every
@@ -16,7 +16,7 @@ the ledger; the result is signed and chained into an **acta** — a portable, of
 
 1. **Mandate registration** (`mandate` package) — register a mandate (principal, agent, validity
    window, per-transaction and per-day limits, allowed currencies, counterparty allow/deny lists, an
-   optional approval threshold). Mandates are immutable; amending one creates a new linked version.
+   optional approval threshold, and the optional new-counterparty rule N7 described below). Mandates are immutable; amending one creates a new linked version.
 2. **Action ingest** (`ingest` package) — submit an action event after the fact (witness mode only:
    this never blocks a payment, it only records and judges it).
 3. **Double-entry ledger** (`ledger` package) — every witnessed action posts a debit and a credit in
@@ -278,6 +278,85 @@ signing, a true-verify and two distinct false-verify cases (tampered message, wr
 actual BouncyCastle provider — not mocked. The demo above signs and verifies for real, end to end,
 including through the packaged `acta-verify.jar`.
 
+## Control N7: a first payment to a new counterparty needs a human approval (since 2026-09-25)
+
+The attack it answers: a USD 1.00 payment to an account that is on the allow-list but that nobody has
+ever paid before used to pass clean (mandate respected, approval not required, no human involved).
+
+- **How to turn it on.** Register (or amend) a mandate with `"newCounterpartyRequiresApproval": true`.
+  Absent or `false` means off; `false` is stored as absent. An amendment replaces the whole mandate, so a
+  new version keeps the rule only if the amendment says `true` again.
+- **What "new" means, exactly.** A counterparty is NEW under a mandate unless an earlier acta in this
+  notary, citing the same `mandateId` (any version) and the same principal and naming the same
+  counterparty (compared after `normalizeId`: NFKC, invisible characters stripped, lower-cased), passed
+  BOTH `MANDATE_RESPECTED` and `APPROVAL_VALID`. The other four rules are not part of the test on purpose:
+  they say nothing about whether the principal authorised this payee, and one of them (chain continuity)
+  is never a performed check on a freshly sealed acta, so "every rule passed" would keep every payee
+  new forever.
+- **What it records.** When the rule is on and the counterparty is NEW, a human approval is required
+  (in addition to the existing amount threshold). No approval -> `APPROVAL_VALID` FAIL with the code
+  `APPROVAL_MISSING_NEW_COUNTERPARTY`. An approval that is present runs the same checks as any other
+  approval (approver allow-list, signature present, binding, single use, validity window). Once an acta
+  to that payee passes both checks, later payments to it are `APPROVAL_NOT_REQUIRED` (unless the amount
+  threshold applies). A payee that appeared only in FAILED actas stays new: one failed attempt does not
+  "launder" it.
+- **It records a FAIL verdict, it never blocks the payment.** Witness mode, like everything else here:
+  the FAIL acta is signed, appended to the chain, the shadow ledger posts the amount, and the HTTP answer
+  is the same status as any other acta with a FAIL verdict (for example `PER_DAY_MAX_EXCEEDED`). There is
+  no new refusal and no seventh rule: the check is a sub-code of `APPROVAL_VALID`.
+- **Acta format.** An acta whose mandate declares the rule is sealed as `agent-notary-acta/v5`: the v4
+  facts plus a tagged tail with the snapshot's `newCounterpartyRequiresApproval` and the notary's own
+  observation `counterpartyNewUnderMandate` (true/false), both under the hash and the signature, signed
+  under the domain `agent-notary:acta:v5:`. Every other acta is still `agent-notary-acta/v4`, byte for
+  byte as before (guarded by `ControlFreeByteIdentityGoldenTest`). The offline verifier and
+  `acta-verify-cli` accept both; a v4 acta carrying either control field, or a v5 acta missing them, is
+  refused as `ACTA_FORMAT_UNSUPPORTED`.
+
+Order of operations at ingest (the one ordering that decides correctness):
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant S as ActaStore.ingest
+    participant B as ActaBuilder
+    C->>S: action (after the fact)
+    S->>S: receivedAt = notary clock (injectable java.time.Clock)
+    S->>S: read seen-set -> counterpartyNewUnderMandate
+    S->>B: build(..., counterpartyNewUnderMandate)
+    B->>B: verdicts (APPROVAL_VALID uses the flag), seal, sign (v5)
+    B-->>S: acta
+    S->>S: add payee to seen-set ONLY if MANDATE_RESPECTED and APPROVAL_VALID passed
+    S-->>C: acta (PASS or FAIL, always signed and posted)
+```
+
+```mermaid
+stateDiagram-v2
+    [*] --> NEW
+    NEW --> NEW: acta FAILS mandate or approval check
+    NEW --> SEEN: acta passes BOTH mandate and approval checks
+    SEEN --> NEW: notary process restarts (in-memory seen-set)
+```
+
+### Limits of N7 (what the code does, stated plainly)
+
+- **It only sees the actions the client sends.** An agent that never reports a payment is not checked.
+- **A restart resets it.** The seen-set lives in memory in `ActaStore`, like the actas and the ledger.
+  After a restart every counterparty reads NEW again, so the next unapproved payment to a payee approved
+  before the restart records `APPROVAL_MISSING_NEW_COUNTERPARTY` (over-flags: the safe direction).
+- **The offline verifier trusts the recorded observation.** It re-derives the verdict from the
+  `counterpartyNewUnderMandate` value signed into the acta; it does not re-count the chain from one
+  acta (the same trust class as the per-day total).
+- **Refunds are not exempt.** The action type is declared by the client, so a `refund` from a
+  never-approved counterparty also records the FAIL.
+- **Spelling.** `" Seller-Known "` and `seller-known` are the same payee; a Unicode dash or a Cyrillic
+  look-alike letter is a different payee and reads NEW (over-flags).
+- **Scope.** Per mandate id (all its versions) and principal; not per currency. A payee approved under
+  mandate A is new under mandate B.
+- **The approval signature is checked for presence, not verified** (the existing limit of
+  `APPROVAL_VALID`, unchanged).
+- **The first approved payment to a new payee is recorded with `counterpartyNewUnderMandate=true`** (it
+  was new at that moment) and passes if its approval is valid.
+
 ## Limits (honest, beta-1)
 
 - **Witness mode only.** The notary never blocks a payment. It records what happened and judges it
@@ -319,7 +398,8 @@ including through the packaged `acta-verify.jar`.
   **Neither exists in this build.** The `Mandate` record has no signature field at all (its full field
   list is: mandateId, version, previousVersion, principalId, agentId, validFrom, validUntil,
   perTransactionMaxMinor, perDayMaxMinor, allowedCurrencies, counterpartyAllowList, counterpartyDenyList,
-  approvalRequiredThresholdMinor, approverAllowList, openingBalanceMinor, createdAt). Since 2026-09-24
+  approvalRequiredThresholdMinor, approverAllowList, openingBalanceMinor, createdAt,
+  newCounterpartyRequiresApproval). Since 2026-09-24
   `POST /api/mandates` needs the principal's own API key, so a caller registers mandates only for the
   principal its key is bound to; but an API key authenticates a CALLER, it does not sign a mandate, and
   whoever holds the principal's key (its agent included: there is one key tier per principal) can register

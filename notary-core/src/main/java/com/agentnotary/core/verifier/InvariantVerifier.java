@@ -45,6 +45,14 @@ public final class InvariantVerifier {
      *  validity, so it would never expire. */
     public static final String APPROVAL_VALIDITY_WINDOW_MISSING = "APPROVAL_VALIDITY_WINDOW_MISSING";
 
+    /** {@link #APPROVAL_VALID} sub-rule, N7 "destinatario nuevo" (four-controls Run 1, dec-189,
+     *  2026-09-25): the mandate declares {@code newCounterpartyRequiresApproval}, the notary observed
+     *  that this counterparty is NEW under the mandate (no earlier acta for the same mandate id and
+     *  principal naming it passed both MANDATE_RESPECTED and APPROVAL_VALID), and no approval was
+     *  supplied. Witness mode: the acta is still signed and the ledger still posts; this is a FAIL
+     *  verdict, never a refusal. Not a seventh rule: a sub-code of APPROVAL_VALID. */
+    public static final String APPROVAL_MISSING_NEW_COUNTERPARTY = "APPROVAL_MISSING_NEW_COUNTERPARTY";
+
     /**
      * The rule name a FRESHLY BUILT acta carries in place of {@link #CHAIN_CONTINUITY} (open item O8 of
      * the 2026-09-17 17:10 independent verification).
@@ -454,16 +462,42 @@ public final class InvariantVerifier {
     public static Verdict approvalPresentWhenRequired(MandateSnapshot mandate, ActionEventCore event,
                                                       HumanApproval approvalOrNull, boolean approvalFirstUse,
                                                       Instant receivedAtOrNull) {
-        boolean required = mandate != null && mandate.approvalRequiredThresholdMinor() != null
+        return approvalPresentWhenRequired(mandate, event, approvalOrNull, approvalFirstUse, receivedAtOrNull, false);
+    }
+
+    /**
+     * Invariant 4 with N7 (four-controls Run 1). An approval is required when the amount reaches the
+     * mandate threshold (unchanged) OR when the mandate declares {@code newCounterpartyRequiresApproval}
+     * and {@code counterpartyNewUnderMandate} is {@code true}. Required only by novelty and absent ->
+     * {@link #APPROVAL_MISSING_NEW_COUNTERPARTY}; required by amount and absent -> the unchanged
+     * {@code APPROVAL_MISSING}. A supplied approval runs the unchanged chain below either way.
+     * {@code counterpartyNewUnderMandate} is a notary observation recorded in the v5 acta; the offline
+     * verifier passes the recorded value (it cannot re-count the chain from one acta).
+     */
+    public static Verdict approvalPresentWhenRequired(MandateSnapshot mandate, ActionEventCore event,
+                                                      HumanApproval approvalOrNull, boolean approvalFirstUse,
+                                                      Instant receivedAtOrNull, boolean counterpartyNewUnderMandate) {
+        boolean requiredByAmount = mandate != null && mandate.approvalRequiredThresholdMinor() != null
                 && event.amountMinor() >= mandate.approvalRequiredThresholdMinor();
-        if (!required) {
+        boolean requiredByNewCounterparty = mandate != null
+                && Boolean.TRUE.equals(mandate.newCounterpartyRequiresApproval()) && counterpartyNewUnderMandate;
+        if (!requiredByAmount && !requiredByNewCounterparty) {
             return Verdict.pass(APPROVAL_VALID, "APPROVAL_NOT_REQUIRED",
                     "no approval required for this amount under the mandate");
         }
         if (approvalOrNull == null) {
-            return Verdict.fail(APPROVAL_VALID, "APPROVAL_MISSING",
-                    "APPROVAL_MISSING: amount " + event.amountMinor() + " requires human approval "
-                            + "(threshold " + mandate.approvalRequiredThresholdMinor() + ") but none was supplied");
+            if (requiredByAmount) {
+                return Verdict.fail(APPROVAL_VALID, "APPROVAL_MISSING",
+                        "APPROVAL_MISSING: amount " + event.amountMinor() + " requires human approval "
+                                + "(threshold " + mandate.approvalRequiredThresholdMinor() + ") but none was supplied");
+            }
+            return Verdict.fail(APPROVAL_VALID, APPROVAL_MISSING_NEW_COUNTERPARTY,
+                    APPROVAL_MISSING_NEW_COUNTERPARTY + ": counterparty " + event.counterpartyId() + " is NEW "
+                            + "under mandate " + mandate.mandateId() + " (no earlier acta for this mandate id "
+                            + "and principal naming it passed both MANDATE_RESPECTED and APPROVAL_VALID), the "
+                            + "mandate requires a human approval for a first payment to a new counterparty, "
+                            + "and none was supplied (amount " + event.amountMinor() + "). Recorded, not "
+                            + "blocked: witness mode.");
         }
         if (isBlank(approvalOrNull.approvalId())) {
             return Verdict.fail(APPROVAL_VALID, "APPROVAL_ID_MISSING",
