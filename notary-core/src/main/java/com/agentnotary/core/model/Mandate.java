@@ -30,7 +30,13 @@ public record Mandate(
         long openingBalanceMinor,
         Instant createdAt,
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-        Boolean newCounterpartyRequiresApproval) {
+        Boolean newCounterpartyRequiresApproval,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Long rollingWindowSeconds,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Long rollingWindowMaxMinor,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Integer rollingWindowMaxCount) {
 
     /** N7 (four-controls Run 1): {@code false} is stored as {@code null} (OFF), see MandateSnapshot. */
     public Mandate {
@@ -47,6 +53,19 @@ public record Mandate(
                 perTransactionMaxMinor, perDayMaxMinor, allowedCurrencies, counterpartyAllowList,
                 counterpartyDenyList, approvalRequiredThresholdMinor, approverAllowList, openingBalanceMinor,
                 createdAt, null);
+    }
+
+    /** Arity of four-controls Run 1 (N7 only, 2026-09-25): declares no rolling window. */
+    public Mandate(String mandateId, int version, Integer previousVersion, String principalId, String agentId,
+                   Instant validFrom, Instant validUntil, long perTransactionMaxMinor, long perDayMaxMinor,
+                   Set<String> allowedCurrencies, Set<String> counterpartyAllowList,
+                   Set<String> counterpartyDenyList, Long approvalRequiredThresholdMinor,
+                   Set<String> approverAllowList, long openingBalanceMinor, Instant createdAt,
+                   Boolean newCounterpartyRequiresApproval) {
+        this(mandateId, version, previousVersion, principalId, agentId, validFrom, validUntil,
+                perTransactionMaxMinor, perDayMaxMinor, allowedCurrencies, counterpartyAllowList,
+                counterpartyDenyList, approvalRequiredThresholdMinor, approverAllowList, openingBalanceMinor,
+                createdAt, newCounterpartyRequiresApproval, null, null, null);
     }
 
     /** Legacy arity (no {@code approverAllowList}), kept so callers and fixtures written before
@@ -66,6 +85,6 @@ public record Mandate(
         return new MandateSnapshot(mandateId, version, principalId, perTransactionMaxMinor, perDayMaxMinor,
                 allowedCurrencies, counterpartyAllowList, counterpartyDenyList,
                 approvalRequiredThresholdMinor, approverAllowList, validFrom, validUntil,
-                newCounterpartyRequiresApproval);
+                newCounterpartyRequiresApproval, rollingWindowSeconds, rollingWindowMaxMinor, rollingWindowMaxCount);
     }
 }

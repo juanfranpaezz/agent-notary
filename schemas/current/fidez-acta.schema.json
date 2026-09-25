@@ -35,6 +35,16 @@
     "clientActionRefOrNull"
   ],
   "properties": {
+    "rollingWindowTotalMinorIncludingThis": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Four-controls N5 (2026-09-25), agent-notary-acta/v5 only, present iff the mandate snapshot declares a rolling window, inside the signed facts tail: the notary's own saturating sum of the positive amounts it witnessed for this principal, mandate id and currency with receive time in (now - rollingWindowSeconds, now], including this action. Absent on v4 actas."
+    },
+    "rollingWindowCountIncludingThis": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Four-controls N5 (2026-09-25), agent-notary-acta/v5 only, paired with rollingWindowTotalMinorIncludingThis: the number of those actions, including this one."
+    },
     "counterpartyNewUnderMandate": {
       "type": "boolean",
       "description": "Four-controls N7 (2026-09-25), agent-notary-acta/v5 only, inside the signed facts tail: the notary's own observation that no earlier acta for this mandate id and principal naming this counterparty passed both MANDATE_RESPECTED and APPROVAL_VALID. Absent on v4 actas."
@@ -184,7 +194,14 @@
       "then": {
         "properties": {
           "counterpartyNewUnderMandate": false,
-          "mandateSnapshot": { "properties": { "newCounterpartyRequiresApproval": false } }
+          "rollingWindowTotalMinorIncludingThis": false,
+          "rollingWindowCountIncludingThis": false,
+          "mandateSnapshot": { "properties": {
+            "newCounterpartyRequiresApproval": false,
+            "rollingWindowSeconds": false,
+            "rollingWindowMaxMinor": false,
+            "rollingWindowMaxCount": false
+          } }
         }
       }
     },
@@ -195,13 +212,34 @@
         "required": ["actaFormatVersion"]
       },
       "then": {
-        "required": ["counterpartyNewUnderMandate"],
-        "properties": {
-          "mandateSnapshot": {
-            "required": ["newCounterpartyRequiresApproval"],
-            "properties": { "newCounterpartyRequiresApproval": { "const": true } }
+        "$comment": "Four-controls Run 2 (N5): a v5 acta carries at least one control, and exactly the observation(s) of the controls its snapshot declares - N7: counterpartyNewUnderMandate with the snapshot flag true; N5: both rolling-window observations with the snapshot's rollingWindowSeconds.",
+        "anyOf": [
+          { "required": ["counterpartyNewUnderMandate"] },
+          { "required": ["rollingWindowTotalMinorIncludingThis", "rollingWindowCountIncludingThis"] }
+        ],
+        "dependentRequired": {
+          "rollingWindowTotalMinorIncludingThis": ["rollingWindowCountIncludingThis"],
+          "rollingWindowCountIncludingThis": ["rollingWindowTotalMinorIncludingThis"]
+        },
+        "allOf": [
+          {
+            "if": { "required": ["counterpartyNewUnderMandate"] },
+            "then": { "properties": { "mandateSnapshot": {
+              "required": ["newCounterpartyRequiresApproval"],
+              "properties": { "newCounterpartyRequiresApproval": { "const": true } }
+            } } },
+            "else": { "properties": { "mandateSnapshot": { "properties": { "newCounterpartyRequiresApproval": false } } } }
+          },
+          {
+            "if": { "required": ["rollingWindowTotalMinorIncludingThis"] },
+            "then": { "properties": { "mandateSnapshot": { "required": ["rollingWindowSeconds"] } } },
+            "else": { "properties": { "mandateSnapshot": { "properties": {
+              "rollingWindowSeconds": false,
+              "rollingWindowMaxMinor": false,
+              "rollingWindowMaxCount": false
+            } } } }
           }
-        }
+        ]
       }
     }
   ]

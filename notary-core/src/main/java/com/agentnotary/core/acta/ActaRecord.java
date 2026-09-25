@@ -80,7 +80,11 @@ public record ActaRecord(
         Instant bodyErasedAt,
         String clientActionRefOrNull,
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-        Boolean counterpartyNewUnderMandate) {
+        Boolean counterpartyNewUnderMandate,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Long rollingWindowTotalMinorIncludingThis,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Integer rollingWindowCountIncludingThis) {
 
     /** Arity before the four controls (2026-09-25): an {@code agent-notary-acta/v4} record, which
      *  carries no control observation. {@code counterpartyNewUnderMandate} (N7, v5 only) is the
@@ -100,6 +104,27 @@ public record ActaRecord(
                 previousHash, coreHash, hash, signatureAlgorithm, signatureBase64, notaryPublicKeyBase64,
                 evidenceGrade, chainSeq, actaFormatVersion, approvalFirstUse, railTransactionFirstUse, actaSalt,
                 evidenceSource, bodyErasedAt, clientActionRefOrNull, null);
+    }
+
+    /** Arity of four-controls Run 1 (N7 observation only, 2026-09-25): carries no N5 observation.
+     *  {@code rollingWindowTotalMinorIncludingThis} / {@code rollingWindowCountIncludingThis} (N5, Run 2,
+     *  v5 only) are the notary's own sum and count of the positive-amount actions it witnessed for the
+     *  same principal, mandate id and currency in the declared window, including this one. Inside the
+     *  signed v5 facts tail when the snapshot declares a rolling window; {@code null} and omitted from the
+     *  JSON otherwise. */
+    public ActaRecord(String actaId, Instant notaryTimestamp, Instant railTimestampOrNull,
+                      MandateSnapshot mandateSnapshot, ActionEventCore event, RailConfirmation railConfirmationOrNull,
+                      HumanApproval approvalOrNull, long cumulativeDayTotalMinorIncludingThis, LedgerEffect ledgerEffect,
+                      long maxTimestampSkewSeconds, List<Verdict> verdicts, String previousHash, String coreHash,
+                      String hash, String signatureAlgorithm, String signatureBase64, String notaryPublicKeyBase64,
+                      String evidenceGrade, long chainSeq, String actaFormatVersion, boolean approvalFirstUse,
+                      boolean railTransactionFirstUse, String actaSalt, String evidenceSource, Instant bodyErasedAt,
+                      String clientActionRefOrNull, Boolean counterpartyNewUnderMandate) {
+        this(actaId, notaryTimestamp, railTimestampOrNull, mandateSnapshot, event, railConfirmationOrNull,
+                approvalOrNull, cumulativeDayTotalMinorIncludingThis, ledgerEffect, maxTimestampSkewSeconds, verdicts,
+                previousHash, coreHash, hash, signatureAlgorithm, signatureBase64, notaryPublicKeyBase64,
+                evidenceGrade, chainSeq, actaFormatVersion, approvalFirstUse, railTransactionFirstUse, actaSalt,
+                evidenceSource, bodyErasedAt, clientActionRefOrNull, counterpartyNewUnderMandate, null, null);
     }
 
     public boolean allPass() {

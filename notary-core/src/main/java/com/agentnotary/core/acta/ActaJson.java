@@ -99,9 +99,21 @@ public final class ActaJson {
             return null;
         }
         JsonNode snapshot = document.get("mandateSnapshot");
-        boolean observationKey = document.has("counterpartyNewUnderMandate");
-        boolean snapshotFlagKey = snapshot != null && snapshot.has("newCounterpartyRequiresApproval");
-        if (!observationKey && !snapshotFlagKey) {
+        // Run 2 (N5): the same guard for the rolling-window keys, whose null values the parser also drops.
+        String offendingKey = null;
+        for (String key : java.util.List.of("counterpartyNewUnderMandate", "rollingWindowTotalMinorIncludingThis",
+                "rollingWindowCountIncludingThis")) {
+            if (offendingKey == null && document.has(key)) {
+                offendingKey = key;
+            }
+        }
+        for (String key : java.util.List.of("newCounterpartyRequiresApproval", "rollingWindowSeconds",
+                "rollingWindowMaxMinor", "rollingWindowMaxCount")) {
+            if (offendingKey == null && snapshot != null && snapshot.has(key)) {
+                offendingKey = "mandateSnapshot." + key;
+            }
+        }
+        if (offendingKey == null) {
             return null;
         }
         if (ActaCanonical.formatRejectionReasonOrNull(record) != null) {
@@ -109,7 +121,7 @@ public final class ActaJson {
         }
         return "ACTA_FORMAT_UNSUPPORTED: this acta declares " + ActaCanonical.ACTA_FORMAT_VERSION + " but its JSON "
                 + "carries the four-controls key "
-                + (observationKey ? "counterpartyNewUnderMandate" : "mandateSnapshot.newCounterpartyRequiresApproval")
+                + offendingKey
                 + ", which " + ActaCanonical.ACTA_FORMAT_VERSION + " never signs. Its value (null, or false, "
                 + "which is stored as absent) would be dropped by the parser, so the record would re-hash clean "
                 + "while the file carries bytes that no hash and no signature cover. The document is refused, "

@@ -19,7 +19,33 @@
     "principalId",
     "approverAllowList"
   ],
+  "dependentRequired": {
+    "rollingWindowMaxMinor": ["rollingWindowSeconds"],
+    "rollingWindowMaxCount": ["rollingWindowSeconds"]
+  },
+  "if": { "required": ["rollingWindowSeconds"] },
+  "then": {
+    "$comment": "Four-controls N5: a rolling window needs at least one cap (MandateRegistry refuses it otherwise with MANDATE_ROLLING_WINDOW_INVALID).",
+    "anyOf": [ { "required": ["rollingWindowMaxMinor"] }, { "required": ["rollingWindowMaxCount"] } ]
+  },
   "properties": {
+    "rollingWindowSeconds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2678400,
+      "description": "Four-controls N5 tope movil de velocidad (2026-09-25). OPTIONAL. Length in seconds of a rolling window keyed by the notary's receive time, with no calendar reset (at most 31 days). Set together with rollingWindowMaxMinor and/or rollingWindowMaxCount; any other combination is refused at registration with MANDATE_ROLLING_WINDOW_INVALID. A breach is recorded as MANDATE_RESPECTED FAIL ROLLING_WINDOW_MAX_EXCEEDED or ROLLING_WINDOW_COUNT_EXCEEDED, never blocked."
+    },
+    "rollingWindowMaxMinor": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Four-controls N5 (2026-09-25). OPTIONAL. Cap on the sum of the positive amounts (minor units, per currency) witnessed for this principal and mandate id in the rolling window, including the current action."
+    },
+    "rollingWindowMaxCount": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647,
+      "description": "Four-controls N5 (2026-09-25). OPTIONAL. Cap on the number of positive-amount actions witnessed for this principal, mandate id and currency in the rolling window, including the current action."
+    },
     "newCounterpartyRequiresApproval": {
       "type": "boolean",
       "description": "Four-controls N7 destinatario nuevo (2026-09-25). OPTIONAL. true = a first payment to a counterparty never seen under this mandate needs a human approval; a breach is recorded as APPROVAL_VALID FAIL APPROVAL_MISSING_NEW_COUNTERPARTY, never blocked. Absent when off (false is normalised to absent). Present only on agent-notary-acta/v5 actas."

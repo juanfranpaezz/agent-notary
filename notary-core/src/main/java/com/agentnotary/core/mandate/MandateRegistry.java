@@ -72,11 +72,51 @@ public final class MandateRegistry {
      */
     public static final String MANDATE_ID_PREFIX = "mandate-";
     private static final int MANDATE_ID_RANDOM_BYTES = 16;
+
+    /** Registration refusal code for a malformed N5 rolling window (four-controls Run 2, dec-189). Input
+     *  validation of the mandate, NOT a refusal of any payment: witness mode is untouched. */
+    public static final String MANDATE_ROLLING_WINDOW_INVALID = "MANDATE_ROLLING_WINDOW_INVALID";
+
+    /** Longest rolling window a mandate may declare: 31 days, in seconds. It also bounds how long the
+     *  notary keeps per-action window entries in memory. */
+    public static final long ROLLING_WINDOW_MAX_SECONDS = 2_678_400L;
+
+    /**
+     * N5 registration check (four-controls Run 2). All three rolling-window fields absent = control off.
+     * Otherwise refused with {@link #MANDATE_ROLLING_WINDOW_INVALID}: a window without any cap, a cap
+     * without a window, any value at or below zero, or a window longer than
+     * {@link #ROLLING_WINDOW_MAX_SECONDS}.
+     */
+    static void requireValidRollingWindow(MandateRequest request) {
+        Long seconds = request.rollingWindowSeconds();
+        Long maxMinor = request.rollingWindowMaxMinor();
+        Integer maxCount = request.rollingWindowMaxCount();
+        if (seconds == null && maxMinor == null && maxCount == null) {
+            return;
+        }
+        String problem = null;
+        if (seconds == null) {
+            problem = "a rolling-window cap is set but rollingWindowSeconds is absent";
+        } else if (maxMinor == null && maxCount == null) {
+            problem = "rollingWindowSeconds is set but neither rollingWindowMaxMinor nor rollingWindowMaxCount is";
+        } else if (seconds <= 0 || (maxMinor != null && maxMinor <= 0) || (maxCount != null && maxCount <= 0)) {
+            problem = "every rolling-window value must be positive (seconds " + seconds + ", maxMinor " + maxMinor
+                    + ", maxCount " + maxCount + ")";
+        } else if (seconds > ROLLING_WINDOW_MAX_SECONDS) {
+            problem = "rollingWindowSeconds " + seconds + " exceeds the maximum " + ROLLING_WINDOW_MAX_SECONDS
+                    + " (31 days)";
+        }
+        if (problem != null) {
+            throw new IllegalArgumentException(MANDATE_ROLLING_WINDOW_INVALID + ": " + problem
+                    + ". Nothing was registered.");
+        }
+    }
     private final SecureRandom random = new SecureRandom();
 
     /** Registers a brand-new mandate, version 1. A {@code null} {@code validFrom} means "effective at the
      *  registration instant". */
     public synchronized Mandate register(MandateRequest request) {
+        requireValidRollingWindow(request);
         String mandateId = newOpaqueId();
         Instant registeredAt = Instant.now();
         Instant validFrom = request.validFrom() != null ? request.validFrom() : registeredAt;
@@ -84,7 +124,8 @@ public final class MandateRegistry {
                 validFrom, request.validUntil(), request.perTransactionMaxMinor(), request.perDayMaxMinor(),
                 copyOf(request.allowedCurrencies()), copyOf(request.counterpartyAllowList()),
                 copyOf(request.counterpartyDenyList()), request.approvalRequiredThresholdMinor(),
-                copyOf(request.approverAllowList()), request.openingBalanceMinor(), registeredAt, request.newCounterpartyRequiresApproval());
+                copyOf(request.approverAllowList()), request.openingBalanceMinor(), registeredAt, request.newCounterpartyRequiresApproval(),
+                request.rollingWindowSeconds(), request.rollingWindowMaxMinor(), request.rollingWindowMaxCount());
         versionsById.put(mandateId, new CopyOnWriteArrayList<>(List.of(mandate)));
         return mandate;
     }
@@ -103,6 +144,7 @@ public final class MandateRegistry {
         if (versions == null || versions.isEmpty()) {
             throw new NoSuchElementException("No mandate registered with id " + mandateId);
         }
+        requireValidRollingWindow(request);
         int previousIndex = versions.size() - 1;
         Mandate previous = versions.get(previousIndex);
         Instant amendedAt = Instant.now();
@@ -122,7 +164,8 @@ public final class MandateRegistry {
                 previous.perTransactionMaxMinor(), previous.perDayMaxMinor(), previous.allowedCurrencies(),
                 previous.counterpartyAllowList(), previous.counterpartyDenyList(),
                 previous.approvalRequiredThresholdMinor(), previous.approverAllowList(),
-                previous.openingBalanceMinor(), previous.createdAt(), previous.newCounterpartyRequiresApproval());
+                previous.openingBalanceMinor(), previous.createdAt(), previous.newCounterpartyRequiresApproval(),
+                previous.rollingWindowSeconds(), previous.rollingWindowMaxMinor(), previous.rollingWindowMaxCount());
         versions.set(previousIndex, closedPrevious);
 
         Mandate next = new Mandate(mandateId, previous.version() + 1, previous.version(), request.principalId(),
@@ -130,7 +173,8 @@ public final class MandateRegistry {
                 request.perDayMaxMinor(), copyOf(request.allowedCurrencies()),
                 copyOf(request.counterpartyAllowList()), copyOf(request.counterpartyDenyList()),
                 request.approvalRequiredThresholdMinor(), copyOf(request.approverAllowList()),
-                request.openingBalanceMinor(), amendedAt, request.newCounterpartyRequiresApproval());
+                request.openingBalanceMinor(), amendedAt, request.newCounterpartyRequiresApproval(),
+                request.rollingWindowSeconds(), request.rollingWindowMaxMinor(), request.rollingWindowMaxCount());
         versions.add(next);
         return next;
     }

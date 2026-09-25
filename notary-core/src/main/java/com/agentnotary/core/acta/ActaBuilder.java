@@ -97,13 +97,52 @@ public final class ActaBuilder {
                                    NotarySigner signer, boolean approvalFirstUse, boolean railTransactionFirstUse,
                                    String actaSalt, String evidenceSource, String clientActionRefOrNull,
                                    Boolean counterpartyNewUnderMandateOrNull) {
+        return build(actaId, notaryTimestamp, railTimestampOrNull, mandateOrNull, event, railOrNull, approvalOrNull,
+                cumulativeDayTotalMinorIncludingThis, ledgerEffect, maxTimestampSkewSeconds, previousHash, chainSeq,
+                signer, approvalFirstUse, railTransactionFirstUse, actaSalt, evidenceSource, clientActionRefOrNull,
+                counterpartyNewUnderMandateOrNull, null, null);
+    }
+
+    /**
+     * The full form since four-controls Run 2 (N5 "tope movil de velocidad", dec-189, 2026-09-25).
+     *
+     * @param rollingWindowTotalMinorIncludingThisOrNull the notary's own sum of the positive amounts it
+     *        witnessed for this principal, mandate id and currency in {@code (now - window, now]},
+     *        INCLUDING this action. Read and recorded ONLY when the snapshot declares a rolling window.
+     *        When declared and {@code null} (a caller with no chain knowledge), this action alone is
+     *        used: {@code max(amount, 0)} - the same convention as the unknown-mandate day total. The
+     *        ingest path always passes the real value.
+     * @param rollingWindowCountIncludingThisOrNull the matching count; when declared and {@code null},
+     *        {@code 1} for a positive amount and {@code 0} otherwise.
+     */
+    public static ActaRecord build(String actaId, Instant notaryTimestamp, Instant railTimestampOrNull,
+                                   MandateSnapshot mandateOrNull, ActionEventCore event,
+                                   RailConfirmation railOrNull, HumanApproval approvalOrNull,
+                                   long cumulativeDayTotalMinorIncludingThis, LedgerEffect ledgerEffect,
+                                   long maxTimestampSkewSeconds, String previousHash, long chainSeq,
+                                   NotarySigner signer, boolean approvalFirstUse, boolean railTransactionFirstUse,
+                                   String actaSalt, String evidenceSource, String clientActionRefOrNull,
+                                   Boolean counterpartyNewUnderMandateOrNull,
+                                   Long rollingWindowTotalMinorIncludingThisOrNull,
+                                   Integer rollingWindowCountIncludingThisOrNull) {
 
         // v5 iff the mandate declares a control; v4 (byte-identical to before) otherwise.
         boolean declaresControl = mandateOrNull != null && mandateOrNull.declaresAnyControl();
         String actaFormatVersion = declaresControl ? ActaCanonical.ACTA_FORMAT_VERSION_V5
                 : ActaCanonical.ACTA_FORMAT_VERSION;
-        Boolean counterpartyNewUnderMandate = !declaresControl ? null
+        // Run 2: each observation is recorded only for ITS control (Run 1 keyed N7 on "any control", which
+        // was the same thing while N7 was the only control).
+        boolean declaresNewCounterparty = mandateOrNull != null
+                && Boolean.TRUE.equals(mandateOrNull.newCounterpartyRequiresApproval());
+        Boolean counterpartyNewUnderMandate = !declaresNewCounterparty ? null
                 : (counterpartyNewUnderMandateOrNull == null ? Boolean.TRUE : counterpartyNewUnderMandateOrNull);
+        boolean declaresRollingWindow = mandateOrNull != null && mandateOrNull.declaresRollingWindow();
+        Long rollingWindowTotal = !declaresRollingWindow ? null
+                : (rollingWindowTotalMinorIncludingThisOrNull != null ? rollingWindowTotalMinorIncludingThisOrNull
+                        : Long.valueOf(Math.max(event.amountMinor(), 0L)));
+        Integer rollingWindowCount = !declaresRollingWindow ? null
+                : (rollingWindowCountIncludingThisOrNull != null ? rollingWindowCountIncludingThisOrNull
+                        : Integer.valueOf(event.amountMinor() > 0 ? 1 : 0));
 
         // Invariant 3/4 need a non-null MandateSnapshot to evaluate their sub-rules; when the mandate is
         // unknown, mandateRespected() itself reports MANDATE_VERSION_UNKNOWN - but the hash still needs a
@@ -128,7 +167,7 @@ public final class ActaBuilder {
                         event.amountMinor()),
                 InvariantVerifier.noOverdraft(ledgerEffect.debitPostBalanceMinor(), ledgerEffect.creditPostBalanceMinor()),
                 InvariantVerifier.mandateRespected(mandateOrNull, event, cumulativeDayTotalMinorIncludingThis,
-                        notarySecond, maxTimestampSkewSeconds, ledgerEffect),
+                        notarySecond, maxTimestampSkewSeconds, ledgerEffect, rollingWindowTotal, rollingWindowCount),
                 InvariantVerifier.approvalPresentWhenRequired(mandateOrNull, event, approvalOrNull, approvalFirstUse,
                         notarySecond, Boolean.TRUE.equals(counterpartyNewUnderMandate)),
                 railMatch,
@@ -150,7 +189,8 @@ public final class ActaBuilder {
 
         String facts = ActaCanonical.canonicalFacts(actaId, notarySecond, railSecond, mandateForFacts,
                 event, railOrNull, approvalOrNull, cumulativeDayTotalMinorIncludingThis, ledgerEffect,
-                maxTimestampSkewSeconds, attributes, counterpartyNewUnderMandate);
+                maxTimestampSkewSeconds, attributes, counterpartyNewUnderMandate, rollingWindowTotal,
+                rollingWindowCount);
         String coreHash = ActaCanonical.coreHash(facts);
 
         // PRIVACY-DESIGN change A2: the sealed hash commits to the DIGEST of the verdicts, not their text.
@@ -163,7 +203,8 @@ public final class ActaBuilder {
                 verdicts, previousHash, coreHash, sealedHash, signer.algorithm(),
                 Base64.getEncoder().encodeToString(signature), signer.publicKeyBase64(), evidenceGrade, chainSeq,
                 actaFormatVersion, approvalFirstUse, railTransactionFirstUse,
-                actaSalt, evidenceSource, null, clientActionRefOrNull, counterpartyNewUnderMandate);
+                actaSalt, evidenceSource, null, clientActionRefOrNull, counterpartyNewUnderMandate,
+                rollingWindowTotal, rollingWindowCount);
     }
 
     private static MandateSnapshot absentMandateSnapshot(ActionEventCore event) {

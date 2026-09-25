@@ -53,6 +53,20 @@ public final class InvariantVerifier {
      *  verdict, never a refusal. Not a seventh rule: a sub-code of APPROVAL_VALID. */
     public static final String APPROVAL_MISSING_NEW_COUNTERPARTY = "APPROVAL_MISSING_NEW_COUNTERPARTY";
 
+    /** {@link #MANDATE_RESPECTED} sub-rule, N5 "tope movil de velocidad" (four-controls Run 2, dec-189,
+     *  2026-09-25): the sum of the positive amounts this notary witnessed for the same normalised
+     *  principal, mandate id (any version) and currency, received in the window
+     *  {@code (receivedAt - rollingWindowSeconds, receivedAt]} and including this action, exceeds
+     *  {@code rollingWindowMaxMinor}. The window is keyed by the notary clock, never by the client's
+     *  {@code occurredAt}, and has no calendar reset. Witness mode: recorded FAIL, never a refusal.
+     *  Checked after {@code PER_DAY_MAX_EXCEEDED}, so every earlier first-failing clause is unchanged. */
+    public static final String ROLLING_WINDOW_MAX_EXCEEDED = "ROLLING_WINDOW_MAX_EXCEEDED";
+
+    /** {@link #MANDATE_RESPECTED} sub-rule, N5 count leg: the number of positive-amount actions in the same
+     *  window and bucket, including this one, exceeds {@code rollingWindowMaxCount}. Checked after
+     *  {@link #ROLLING_WINDOW_MAX_EXCEEDED}. Witness mode: recorded FAIL, never a refusal. */
+    public static final String ROLLING_WINDOW_COUNT_EXCEEDED = "ROLLING_WINDOW_COUNT_EXCEEDED";
+
     /**
      * The rule name a FRESHLY BUILT acta carries in place of {@link #CHAIN_CONTINUITY} (open item O8 of
      * the 2026-09-17 17:10 independent verification).
@@ -315,6 +329,27 @@ public final class InvariantVerifier {
                                            long cumulativeDayTotalMinorIncludingThis, Instant receivedAt,
                                            long maxTimestampSkewSeconds,
                                            LedgerEffect ledgerEffectOrNull) {
+        return mandateRespected(mandate, event, cumulativeDayTotalMinorIncludingThis, receivedAt,
+                maxTimestampSkewSeconds, ledgerEffectOrNull, null, null);
+    }
+
+    /**
+     * Invariant 3 with N5 (four-controls Run 2, dec-189, 2026-09-25): every sub-rule above, in the same
+     * order, then {@link #ROLLING_WINDOW_MAX_EXCEEDED} and {@link #ROLLING_WINDOW_COUNT_EXCEEDED}, appended
+     * AFTER {@code PER_DAY_MAX_EXCEEDED}. The two rolling checks run only when the snapshot declares a
+     * rolling window and the corresponding cap and observation are present; the observations are the
+     * notary's own, recorded in the v5 acta (the offline verifier passes the recorded values: it cannot
+     * re-count the chain from one acta). A {@code null} observation skips its check - verdict-bearing
+     * callers ({@code ActaBuilder}, {@code ActaOfflineVerifier}) always supply both when the window is
+     * declared, and the offline verifier refuses a v5 acta whose observations are missing
+     * ({@code ACTA_FORMAT_UNSUPPORTED}) before it gets here.
+     */
+    public static Verdict mandateRespected(MandateSnapshot mandate, ActionEventCore event,
+                                           long cumulativeDayTotalMinorIncludingThis, Instant receivedAt,
+                                           long maxTimestampSkewSeconds,
+                                           LedgerEffect ledgerEffectOrNull,
+                                           Long rollingWindowTotalMinorIncludingThisOrNull,
+                                           Integer rollingWindowCountIncludingThisOrNull) {
         if (mandate == null) {
             return Verdict.fail(MANDATE_RESPECTED, "MANDATE_VERSION_UNKNOWN",
                     "MANDATE_VERSION_UNKNOWN: the referenced mandate id/version is not registered");
@@ -398,6 +433,29 @@ public final class InvariantVerifier {
             return Verdict.fail(MANDATE_RESPECTED, "PER_DAY_MAX_EXCEEDED",
                     "PER_DAY_MAX_EXCEEDED: day total " + cumulativeDayTotalMinorIncludingThis
                             + " > limit " + mandate.perDayMaxMinor());
+        }
+        if (mandate.declaresRollingWindow()) {
+            if (mandate.rollingWindowMaxMinor() != null && rollingWindowTotalMinorIncludingThisOrNull != null
+                    && rollingWindowTotalMinorIncludingThisOrNull > mandate.rollingWindowMaxMinor()) {
+                return Verdict.fail(MANDATE_RESPECTED, ROLLING_WINDOW_MAX_EXCEEDED,
+                        ROLLING_WINDOW_MAX_EXCEEDED + ": rolling-window total " + rollingWindowTotalMinorIncludingThisOrNull
+                                + " > limit " + mandate.rollingWindowMaxMinor() + " over the last "
+                                + mandate.rollingWindowSeconds() + "s of notary receive time (this principal, "
+                                + "mandate and currency, including this action). Recorded, not blocked: "
+                                + "witness mode.");
+            }
+            if (mandate.rollingWindowMaxCount() != null && rollingWindowCountIncludingThisOrNull != null
+                    && rollingWindowCountIncludingThisOrNull > mandate.rollingWindowMaxCount()) {
+                return Verdict.fail(MANDATE_RESPECTED, ROLLING_WINDOW_COUNT_EXCEEDED,
+                        ROLLING_WINDOW_COUNT_EXCEEDED + ": rolling-window count " + rollingWindowCountIncludingThisOrNull
+                                + " > limit " + mandate.rollingWindowMaxCount() + " over the last "
+                                + mandate.rollingWindowSeconds() + "s of notary receive time (this principal, "
+                                + "mandate and currency, including this action). Recorded, not blocked: "
+                                + "witness mode.");
+            }
+            return Verdict.pass(MANDATE_RESPECTED, "MANDATE_RESPECTED_OK",
+                    "amount, currency, counterparty, validity window, per-day cadence and rolling window all "
+                            + "within mandate " + mandate.mandateId() + " v" + mandate.version());
         }
         return Verdict.pass(MANDATE_RESPECTED, "MANDATE_RESPECTED_OK",
                 "amount, currency, counterparty, validity window and per-day cadence all within mandate "

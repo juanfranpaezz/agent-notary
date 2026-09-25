@@ -16,7 +16,8 @@ the ledger; the result is signed and chained into an **acta** — a portable, of
 
 1. **Mandate registration** (`mandate` package) — register a mandate (principal, agent, validity
    window, per-transaction and per-day limits, allowed currencies, counterparty allow/deny lists, an
-   optional approval threshold, and the optional new-counterparty rule N7 described below). Mandates are immutable; amending one creates a new linked version.
+   optional approval threshold, the optional new-counterparty rule N7 and the optional rolling
+   velocity window N5, both described below). Mandates are immutable; amending one creates a new linked version.
 2. **Action ingest** (`ingest` package) — submit an action event after the fact (witness mode only:
    this never blocks a payment, it only records and judges it).
 3. **Double-entry ledger** (`ledger` package) — every witnessed action posts a debit and a credit in
@@ -313,11 +314,12 @@ ever paid before used to pass clean (mandate respected, approval not required, n
   observation `counterpartyNewUnderMandate` (true/false), both under the hash and the signature, signed
   under the domain `agent-notary:acta:v5:`. Every other acta is still `agent-notary-acta/v4`, byte for
   byte as before (guarded by `ControlFreeByteIdentityGoldenTest`). The offline verifier and
-  `acta-verify-cli` accept both; a v4 acta carrying either control field, or a v5 acta missing them, is
-  refused as `ACTA_FORMAT_UNSUPPORTED`. On a v4 acta the KEY is refused whatever its value: a value the
+  `acta-verify-cli` accept both; a v4 acta carrying any control field, or a v5 acta missing the fields of
+  a control its snapshot declares, is refused as `ACTA_FORMAT_UNSUPPORTED`. On a v4 acta the KEY is refused whatever its value: a value the
   parser would drop (`null`, or `false` for the snapshot flag, which is stored as absent) is refused when
   the file is read, any other value by the verifier. `fidez-acta.schema.json` enforces the same pairing
-  (v4 forbids both fields, v5 requires both, with the snapshot flag `true`).
+  (v4 forbids every control field; a v5 acta carries exactly the fields of the controls its snapshot
+  declares - for N7 both fields, with the snapshot flag `true`; N5 below).
 
 Order of operations at ingest (the one ordering that decides correctness):
 
@@ -364,6 +366,53 @@ stateDiagram-v2
 - **The first approved payment to a new payee is recorded with `counterpartyNewUnderMandate=true`** (it
   was new at that moment) and passes if its approval is valid.
 
+## Control N5: a rolling velocity window, no midnight reset (since 2026-09-25)
+
+The attack it answers: the per-day cap is a calendar bucket (notary UTC day) that empties at midnight.
+USD 49,000 at 23:50 and USD 49,000 at 00:10 each pass a USD 50,000 daily cap, although 98,000 moved in
+twenty minutes. Splitting one large amount into pieces that each pass under a cap is the payments attack.
+
+- **How to turn it on.** Register (or amend) a mandate with `"rollingWindowSeconds"` plus at least one
+  cap: `"rollingWindowMaxMinor"` (sum of amounts, minor units) and/or `"rollingWindowMaxCount"` (number
+  of actions). All three absent = off. Registration refuses, with `MANDATE_ROLLING_WINDOW_INVALID`
+  (HTTP 400, nothing registered): a window without any cap, a cap without a window, any value at or
+  below zero, or a window longer than 2,678,400 s (31 days). An amendment replaces the whole mandate.
+- **What the window is, exactly.** For the same principal (after `normalizeId`), the same `mandateId`
+  (all its versions) and the same currency: every positive-amount action this notary witnessed whose
+  notary receive time is in `(now - rollingWindowSeconds, now]`, plus the current one. The lower edge is
+  exclusive: an action exactly `rollingWindowSeconds` earlier is out. The window is keyed by the notary
+  clock, never by the client's `occurredAt`, so back-dating a claim does not move it. Actions that failed
+  a check still count (money that moved, moved) - the per-day total's convention.
+- **What it records.** Checked inside `MANDATE_RESPECTED`, after `PER_DAY_MAX_EXCEEDED`: sum over the cap
+  -> FAIL `ROLLING_WINDOW_MAX_EXCEEDED`; else count over the cap -> FAIL `ROLLING_WINDOW_COUNT_EXCEEDED`.
+  The notary's own `rollingWindowTotalMinorIncludingThis` and `rollingWindowCountIncludingThis` are
+  recorded in the acta whatever the verdict. The sum saturates at the largest long instead of wrapping.
+- **It records a FAIL verdict, it never blocks the payment.** Witness mode: the FAIL acta is signed,
+  appended, the ledger posts the amount, and the HTTP answer has the same status as a
+  `PER_DAY_MAX_EXCEEDED` acta. No new refusal of an action and no seventh rule.
+- **Acta format.** A mandate that declares the window makes the acta `agent-notary-acta/v5`. The v5 tail
+  gains a segment tagged `v5-rolling-window` (the three snapshot fields and the two observations) only
+  when the window is declared, so an N7-only v5 acta keeps exactly its bytes, and a control-free acta is
+  still `agent-notary-acta/v4`, byte for byte. The offline verifier and `acta-verify-cli` re-derive the
+  verdict from the recorded observations; an edited total fails verification.
+
+### Limits of N5 (what the code does, stated plainly)
+
+- **It only sees the actions the client sends.** An agent that never reports a payment is not counted.
+- **A restart resets every window to zero.** The entries live in memory in `ActaStore`. After a restart
+  the window under-counts (the unsafe direction) until it refills.
+- **The offline verifier trusts the recorded total and count.** It does not re-count them from the chain
+  (the same trust class as the per-day total).
+- **First failing clause wins.** An action that already fails an earlier clause (for example
+  `PER_DAY_MAX_EXCEEDED`) carries that code, not the rolling one; its total and count are still recorded.
+- **Refunds count.** A positive-amount `refund` counts toward the window like any action (day-bucket
+  convention); the action type is declared by the client.
+- **Currency.** Caps are raw minor units per currency; an agent splitting across currencies is not summed.
+- **Memory.** The notary keeps one small entry per positive-amount action per bucket for up to 31 days,
+  for every mandate, whether or not it declares the window (so a window turned on by an amendment sees
+  the earlier versions' recent actions).
+- **Not a gate.** It detects and records; stopping the second payment would need gate mode, a later phase.
+
 ## Limits (honest, beta-1)
 
 - **Witness mode only.** The notary never blocks a payment. It records what happened and judges it
@@ -406,7 +455,7 @@ stateDiagram-v2
   list is: mandateId, version, previousVersion, principalId, agentId, validFrom, validUntil,
   perTransactionMaxMinor, perDayMaxMinor, allowedCurrencies, counterpartyAllowList, counterpartyDenyList,
   approvalRequiredThresholdMinor, approverAllowList, openingBalanceMinor, createdAt,
-  newCounterpartyRequiresApproval). Since 2026-09-24
+  newCounterpartyRequiresApproval, rollingWindowSeconds, rollingWindowMaxMinor, rollingWindowMaxCount). Since 2026-09-24
   `POST /api/mandates` needs the principal's own API key, so a caller registers mandates only for the
   principal its key is bound to; but an API key authenticates a CALLER, it does not sign a mandate, and
   whoever holds the principal's key (its agent included: there is one key tier per principal) can register

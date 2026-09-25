@@ -138,6 +138,10 @@ public final class ActaCanonical {
     /** First element of the v5 facts tail, so the tail is self-describing inside the hashed string. */
     public static final String V5_CONTROLS_TAIL_TAG = "v5-controls";
 
+    /** Four-controls Run 2 (N5): tag of the rolling-window segment, appended to the v5 tail ONLY when the
+     *  snapshot declares a rolling window, so an N7-only v5 acta keeps its Run 1 bytes. */
+    public static final String V5_ROLLING_WINDOW_TAIL_TAG = "v5-rolling-window";
+
     /** The acta salt is 256 bits, rendered as 64 lowercase hex characters. */
     public static final int ACTA_SALT_BYTES = 32;
 
@@ -226,7 +230,8 @@ public final class ActaCanonical {
                 new SignedAttributes(record.actaFormatVersion(), record.evidenceGrade(), record.chainSeq(),
                         record.signatureAlgorithm(), record.approvalFirstUse(), record.railTransactionFirstUse(),
                         record.actaSalt(), record.evidenceSource(), record.bodyErasedAt(),
-                        record.clientActionRefOrNull()), record.counterpartyNewUnderMandate());
+                        record.clientActionRefOrNull()), record.counterpartyNewUnderMandate(),
+                record.rollingWindowTotalMinorIncludingThis(), record.rollingWindowCountIncludingThis());
     }
 
     /** The v4 form (no control observation). Emits the v5 tail only if {@code attributes} declares v5. */
@@ -254,6 +259,25 @@ public final class ActaCanonical {
                                         HumanApproval approvalOrNull, long cumulativeDayTotalMinorIncludingThis,
                                         LedgerEffect ledgerEffect, long maxTimestampSkewSeconds,
                                         SignedAttributes attributes, Boolean counterpartyNewUnderMandateOrNull) {
+        return canonicalFacts(actaId, notaryTimestamp, railTimestampOrNull, mandate, event, railOrNull,
+                approvalOrNull, cumulativeDayTotalMinorIncludingThis, ledgerEffect, maxTimestampSkewSeconds,
+                attributes, counterpartyNewUnderMandateOrNull, null, null);
+    }
+
+    /**
+     * The full form since four-controls Run 2 (N5). Identical to the Run 1 form for every acta whose
+     * snapshot declares no rolling window. When it declares one (v5 only), a second segment follows the
+     * N7 tail: {@link #V5_ROLLING_WINDOW_TAIL_TAG}, the snapshot's {@code rollingWindowSeconds},
+     * {@code rollingWindowMaxMinor}, {@code rollingWindowMaxCount}, then the notary-observed
+     * {@code rollingWindowTotalMinorIncludingThis} and {@code rollingWindowCountIncludingThis}.
+     */
+    public static String canonicalFacts(String actaId, Instant notaryTimestamp, Instant railTimestampOrNull,
+                                        MandateSnapshot mandate, ActionEventCore event, RailConfirmation railOrNull,
+                                        HumanApproval approvalOrNull, long cumulativeDayTotalMinorIncludingThis,
+                                        LedgerEffect ledgerEffect, long maxTimestampSkewSeconds,
+                                        SignedAttributes attributes, Boolean counterpartyNewUnderMandateOrNull,
+                                        Long rollingWindowTotalMinorIncludingThisOrNull,
+                                        Integer rollingWindowCountIncludingThisOrNull) {
         StringBuilder sb = new StringBuilder();
 
         // The salt goes FIRST (PRIVACY-DESIGN A1): everything after it is prefixed by 256 unguessable
@@ -341,6 +365,15 @@ public final class ActaCanonical {
                     : String.valueOf(mandate.newCounterpartyRequiresApproval()));
             field(sb, counterpartyNewUnderMandateOrNull == null ? null
                     : String.valueOf(counterpartyNewUnderMandateOrNull));
+            // N5 segment (four-controls Run 2): only when the window is declared, so N7-only v5 bytes hold.
+            if (mandate.declaresRollingWindow()) {
+                field(sb, V5_ROLLING_WINDOW_TAIL_TAG);
+                field(sb, stringOrNull(mandate.rollingWindowSeconds()));
+                field(sb, stringOrNull(mandate.rollingWindowMaxMinor()));
+                field(sb, stringOrNull(mandate.rollingWindowMaxCount()));
+                field(sb, stringOrNull(rollingWindowTotalMinorIncludingThisOrNull));
+                field(sb, stringOrNull(rollingWindowCountIncludingThisOrNull));
+            }
         }
 
         return sb.toString();
@@ -441,16 +474,33 @@ public final class ActaCanonical {
         }
         // Four-controls Run 1: the v5 tail is hashed only when the record declares v5, so the pairing
         // format <-> control fields is checked HERE, before any re-hash.
-        boolean snapshotDeclaresControl = record.mandateSnapshot() != null
-                && record.mandateSnapshot().declaresAnyControl();
-        boolean carriesObservation = record.counterpartyNewUnderMandate() != null;
+        // Run 2 (N5): each declared control must carry exactly its own observation(s), and nothing else.
+        MandateSnapshot snapshot = record.mandateSnapshot();
+        boolean snapshotDeclaresControl = snapshot != null && snapshot.declaresAnyControl();
+        boolean n7Declared = snapshot != null && snapshot.newCounterpartyRequiresApproval() != null;
+        boolean n7Observed = record.counterpartyNewUnderMandate() != null;
+        boolean rollingDeclared = snapshot != null && snapshot.declaresRollingWindow();
+        boolean rollingTotalObserved = record.rollingWindowTotalMinorIncludingThis() != null;
+        boolean rollingCountObserved = record.rollingWindowCountIncludingThis() != null;
+        boolean carriesObservation = n7Observed || rollingTotalObserved || rollingCountObserved;
         if (v4 && (snapshotDeclaresControl || carriesObservation)) {
             return "ACTA_FORMAT_UNSUPPORTED: this acta declares " + ACTA_FORMAT_VERSION + " but carries "
-                    + "four-controls fields (newCounterpartyRequiresApproval / counterpartyNewUnderMandate), "
+                    + "four-controls fields (newCounterpartyRequiresApproval / counterpartyNewUnderMandate / "
+                    + "rollingWindow*), "
                     + "which " + ACTA_FORMAT_VERSION + " never signs. Those bytes are covered by no hash and "
                     + "no signature, so the record is refused rather than re-hashed without them.";
         }
-        if (v5 && !(snapshotDeclaresControl && carriesObservation)) {
+        boolean pairingHolds = n7Declared == n7Observed
+                && rollingDeclared == rollingTotalObserved && rollingDeclared == rollingCountObserved;
+        if (v5 && rollingDeclared && !pairingHolds) {
+            return "ACTA_FORMAT_UNSUPPORTED: this acta declares " + ACTA_FORMAT_VERSION_V5 + " but its control "
+                    + "tail does not match its snapshot (a declared rolling window needs both "
+                    + "rollingWindowTotalMinorIncludingThis and rollingWindowCountIncludingThis; a declared "
+                    + "newCounterpartyRequiresApproval needs counterpartyNewUnderMandate; an undeclared control "
+                    + "carries no observation). A " + ACTA_FORMAT_VERSION_V5 + " acta like that is not one this "
+                    + "build ever emits.";
+        }
+        if (v5 && !(snapshotDeclaresControl && carriesObservation && pairingHolds)) {
             return "ACTA_FORMAT_UNSUPPORTED: this acta declares " + ACTA_FORMAT_VERSION_V5 + " but lacks its "
                     + "control tail (the mandate snapshot must declare newCounterpartyRequiresApproval=true "
                     + "and the record must carry counterpartyNewUnderMandate). A " + ACTA_FORMAT_VERSION_V5
@@ -482,6 +532,10 @@ public final class ActaCanonical {
      * @throws IllegalArgumentException {@value #MALFORMED_STRING_CODE} when {@code value} contains an
      *         unpaired surrogate.
      */
+    private static String stringOrNull(Object value) {
+        return value == null ? null : String.valueOf(value);
+    }
+
     static void field(StringBuilder sb, String value) {
         if (value == null) {
             sb.append('~');

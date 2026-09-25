@@ -64,7 +64,12 @@ public class MandateController {
     public Mandate register(MandateRequest request) {
         refuseIfAnyStringIsMalformed(request);
         refuseIfPrincipalLooksLikePersonalData(request);
-        return registry.register(request);
+        try {
+            return registry.register(request);
+        } catch (IllegalArgumentException e) {
+            // Four-controls Run 2: MANDATE_ROLLING_WINDOW_INVALID is a named client mistake -> 400, as amend.
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
     }
 
     /**

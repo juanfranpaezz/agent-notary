@@ -148,7 +148,8 @@ public final class ActaOfflineVerifier {
         // bound to the principal whose money actually moved.
         Verdict mandateRespected = InvariantVerifier.mandateRespected(
                 mandateOrNull, record.event(), record.cumulativeDayTotalMinorIncludingThis(),
-                record.notaryTimestamp(), record.maxTimestampSkewSeconds(), record.ledgerEffect());
+                record.notaryTimestamp(), record.maxTimestampSkewSeconds(), record.ledgerEffect(),
+                record.rollingWindowTotalMinorIncludingThis(), record.rollingWindowCountIncludingThis());
         Verdict approvalValid = InvariantVerifier.approvalPresentWhenRequired(
                 record.mandateSnapshot(), record.event(), record.approvalOrNull(), record.approvalFirstUse(),
                 record.notaryTimestamp(), Boolean.TRUE.equals(record.counterpartyNewUnderMandate()));

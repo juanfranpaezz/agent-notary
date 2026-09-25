@@ -26,7 +26,13 @@ public record MandateRequest(
         Set<String> approverAllowList,
         long openingBalanceMinor,
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-        Boolean newCounterpartyRequiresApproval) {
+        Boolean newCounterpartyRequiresApproval,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Long rollingWindowSeconds,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Long rollingWindowMaxMinor,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Integer rollingWindowMaxCount) {
 
     /** Arity before the four controls (2026-09-25): declares no control ({@code null} = N7 off). */
     public MandateRequest(String principalId, String agentId, Instant validFrom, Instant validUntil,
@@ -37,6 +43,17 @@ public record MandateRequest(
         this(principalId, agentId, validFrom, validUntil, perTransactionMaxMinor, perDayMaxMinor,
                 allowedCurrencies, counterpartyAllowList, counterpartyDenyList, approvalRequiredThresholdMinor,
                 approverAllowList, openingBalanceMinor, null);
+    }
+
+    /** Arity of four-controls Run 1 (N7 only, 2026-09-25): declares no rolling window (N5 off). */
+    public MandateRequest(String principalId, String agentId, Instant validFrom, Instant validUntil,
+                          long perTransactionMaxMinor, long perDayMaxMinor, Set<String> allowedCurrencies,
+                          Set<String> counterpartyAllowList, Set<String> counterpartyDenyList,
+                          Long approvalRequiredThresholdMinor, Set<String> approverAllowList,
+                          long openingBalanceMinor, Boolean newCounterpartyRequiresApproval) {
+        this(principalId, agentId, validFrom, validUntil, perTransactionMaxMinor, perDayMaxMinor,
+                allowedCurrencies, counterpartyAllowList, counterpartyDenyList, approvalRequiredThresholdMinor,
+                approverAllowList, openingBalanceMinor, newCounterpartyRequiresApproval, null, null, null);
     }
 
     /** Legacy arity (2026-09-22), kept so every caller and fixture written before the approver

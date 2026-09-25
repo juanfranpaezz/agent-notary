@@ -43,7 +43,13 @@ public record MandateSnapshot(
         Instant validFrom,
         Instant validUntil,
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-        Boolean newCounterpartyRequiresApproval) {
+        Boolean newCounterpartyRequiresApproval,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Long rollingWindowSeconds,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Long rollingWindowMaxMinor,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Integer rollingWindowMaxCount) {
 
     /** N7 "destinatario nuevo" (four-controls Run 1, dec-189, 2026-09-25): {@code true} means a first
      *  payment to a counterparty never seen under this mandate needs a human approval. {@code false} and
@@ -65,10 +71,31 @@ public record MandateSnapshot(
                 validFrom, validUntil, null);
     }
 
+    /** Arity of four-controls Run 1 (N7 only, 2026-09-25): declares no rolling window. */
+    public MandateSnapshot(String mandateId, int version, String principalId, long perTransactionMaxMinor,
+                           long perDayMaxMinor, Set<String> allowedCurrencies, Set<String> counterpartyAllowList,
+                           Set<String> counterpartyDenyList, Long approvalRequiredThresholdMinor,
+                           Set<String> approverAllowList, Instant validFrom, Instant validUntil,
+                           Boolean newCounterpartyRequiresApproval) {
+        this(mandateId, version, principalId, perTransactionMaxMinor, perDayMaxMinor, allowedCurrencies,
+                counterpartyAllowList, counterpartyDenyList, approvalRequiredThresholdMinor, approverAllowList,
+                validFrom, validUntil, newCounterpartyRequiresApproval, null, null, null);
+    }
+
     /** {@code true} iff this snapshot declares at least one of the four-controls fields, which is what
-     *  moves an acta from {@code agent-notary-acta/v4} to {@code agent-notary-acta/v5}. Run 1 has one
-     *  such field. Not a JSON property (not a bean-style name). */
+     *  moves an acta from {@code agent-notary-acta/v4} to {@code agent-notary-acta/v5}: N7
+     *  ({@code newCounterpartyRequiresApproval}, Run 1) or N5 (any rolling-window field, Run 2). Not a
+     *  JSON property (not a bean-style name). */
     public boolean declaresAnyControl() {
-        return newCounterpartyRequiresApproval != null;
+        return newCounterpartyRequiresApproval != null || declaresRollingWindow();
+    }
+
+    /** N5 "tope movil de velocidad" (four-controls Run 2, dec-189, 2026-09-25): {@code true} iff any of
+     *  {@code rollingWindowSeconds}, {@code rollingWindowMaxMinor}, {@code rollingWindowMaxCount} is set.
+     *  Registration ({@code MandateRegistry}) refuses every combination except "seconds plus at least one
+     *  cap, all positive, seconds at most 31 days", so on a registered mandate this means the window is
+     *  on. A breach is RECORDED as MANDATE_RESPECTED FAIL, never blocked. Not a JSON property. */
+    public boolean declaresRollingWindow() {
+        return rollingWindowSeconds != null || rollingWindowMaxMinor != null || rollingWindowMaxCount != null;
     }
 }
