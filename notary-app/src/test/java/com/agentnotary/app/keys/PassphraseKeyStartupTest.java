@@ -11,9 +11,12 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.agentnotary.core.sign.BcMlDsaSigner;
 import com.agentnotary.core.sign.PublicKeyPemCodec;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.UUID;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -161,6 +164,93 @@ class PassphraseKeyStartupTest {
             assertFalse(ex.getMessage().contains(value));
         } finally {
             System.clearProperty(KeyPassphraseSource.ENV_VAR);
+        }
+    }
+
+    /**
+     * Gate fix F4 (2026-09-26): an ENCRYPTED private key from ANOTHER pair, under the same passphrase, decrypts
+     * and decodes fine - only the sign/verify probe against notary-public.pem stops it. Guards requireHalvesMatch
+     * in the start path.
+     */
+    @Test
+    void encryptedPrivateKeyFromAnotherPair_samePassphrase_refusesToStart_andNamesTheMismatch(@TempDir Path tmp)
+            throws Exception {
+        String passphrase = randomPassphrase();
+        Path dir = tmp.resolve("keys");
+        Path other = tmp.resolve("other-keys");
+        new NotaryKeyManager(dir.toString(), fixed(passphrase), false);
+        new NotaryKeyManager(other.toString(), fixed(passphrase), false);
+        Files.copy(other.resolve("notary-private.key"), dir.resolve("notary-private.key"),
+                StandardCopyOption.REPLACE_EXISTING);
+
+        IllegalStateException ex = assertThrows(IllegalStateException.class,
+                () -> new NotaryKeyManager(dir.toString(), fixed(passphrase), false));
+
+        assertTrue(ex.getMessage().startsWith("Refusing to start"), ex.getMessage());
+        assertTrue(ex.getMessage().contains("does not match"), ex.getMessage());
+        assertFalse(ex.getMessage().contains(passphrase));
+    }
+
+    /**
+     * Gate fix F4 (2026-09-26): the one-time migration of a PLAINTEXT pair whose halves come from different pairs
+     * is refused and changes nothing. Guards requireHalvesMatch in {@link EncryptKeyFileCommand}.
+     */
+    @Test
+    void migration_ofAPairWithMismatchedHalves_isRefused_andChangesNothing(@TempDir Path tmp) throws Exception {
+        Path dir = tmp.resolve("keys");
+        Path other = tmp.resolve("other-keys");
+        new NotaryKeyManager(dir.toString(), NONE, true);
+        new NotaryKeyManager(other.toString(), NONE, true);
+        Files.copy(other.resolve("notary-private.key"), dir.resolve("notary-private.key"),
+                StandardCopyOption.REPLACE_EXISTING);
+        String privateBefore = privateFile(dir);
+        String publicBefore = Files.readString(dir.resolve("notary-public.pem"), StandardCharsets.UTF_8);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        String passphrase = randomPassphrase();
+
+        int code = EncryptKeyFileCommand.run(new String[] {EncryptKeyFileCommand.NAME}, dir.toString(), fixed(passphrase),
+                new PrintStream(out, true, StandardCharsets.UTF_8), new PrintStream(err, true, StandardCharsets.UTF_8));
+
+        String errText = err.toString(StandardCharsets.UTF_8);
+        assertEquals(1, code, errText);
+        assertTrue(errText.contains("does not match"), errText);
+        assertFalse(errText.contains(passphrase) || out.toString(StandardCharsets.UTF_8).contains(passphrase));
+        assertEquals(privateBefore, privateFile(dir), "a refused migration must not touch the private key file");
+        assertEquals(publicBefore, Files.readString(dir.resolve("notary-public.pem"), StandardCharsets.UTF_8));
+        try (Stream<Path> files = Files.list(dir)) {
+            assertEquals(2, files.count(), "a refused migration must leave exactly the two key files");
+        }
+    }
+
+    /**
+     * Gate fix F2 (2026-09-26), on the real constructor: the notary's own key re-encrypted at 2048 iterations
+     * (OpenSSL's default) with the RIGHT passphrase is a refusal to start that names the iteration count.
+     */
+    @Test
+    void ownKeyReEncryptedAtAWeakIterationCount_refusesToStart_evenWithTheRightPassphrase(@TempDir Path tmp)
+            throws Exception {
+        String passphrase = randomPassphrase();
+        Path dir = tmp.resolve("keys");
+        new NotaryKeyManager(dir.toString(), fixed(passphrase), false);
+        byte[] pkcs8 = PassphraseKeyFileCodec.decrypt(privateFile(dir), passphrase.toCharArray());
+        Files.writeString(dir.resolve("notary-private.key"),
+                PassphraseKeyFileCodecTest.pbes2File(pkcs8, passphrase.toCharArray(), 2048), StandardCharsets.UTF_8);
+
+        IllegalStateException ex = assertThrows(IllegalStateException.class,
+                () -> new NotaryKeyManager(dir.toString(), fixed(passphrase), false));
+
+        assertTrue(ex.getMessage().startsWith("Refusing to start: Unsupported encrypted key file"), ex.getMessage());
+        assertTrue(ex.getMessage().contains("iteration count"), ex.getMessage());
+        assertFalse(ex.getMessage().contains(passphrase));
+    }
+
+    /** Gate fix F6 (2026-09-26): the opt-in value is exactly "true"; the real-wiring side is in the child-JVM test. */
+    @Test
+    void plaintextOptIn_isExactlyLowerCaseTrue_withNoTrimming() {
+        assertTrue(NotaryKeyManager.isPlaintextOptIn("true"));
+        for (String notOptIn : new String[] {"TRUE", "True", " true", "true ", "yes", "1", "", null}) {
+            assertFalse(NotaryKeyManager.isPlaintextOptIn(notOptIn), "'" + notOptIn + "' must not be the opt-in");
         }
     }
 }

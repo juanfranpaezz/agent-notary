@@ -40,6 +40,8 @@ import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
  * is why a NEW encrypted file refuses one shorter than {@value #MIN_NEW_PASSPHRASE_LENGTH} characters.
  * CBC has no integrity tag: a wrong passphrase is caught by the padding check almost always and, for
  * the rest, by the caller decoding the key and checking it against {@code notary-public.pem}.
+ * A file whose iteration count is BELOW {@value #PBKDF2_ITERATIONS} is refused as unsupported, never loaded
+ * (gate fix F2, 2026-09-26); a higher count is accepted, and there is no upper bound (it only slows the start).
  *
  * <p>No method here logs, prints or puts a passphrase or key byte into an exception message.
  */
@@ -138,7 +140,10 @@ final class PassphraseKeyFileCodec {
         } catch (ArithmeticException e) {
             throw new IllegalStateException("Unsupported encrypted key file: iteration count out of range.");
         }
-        requireSupported(iterations > 0, "iteration count is not positive");
+        // Gate fix F2 (2026-09-26): a lower count used to load in silence - e.g. the key re-encrypted by OpenSSL at
+        // its default of 2048, or at 1 - quietly cutting the cost of an offline guess. Higher counts are accepted.
+        requireSupported(iterations >= PBKDF2_ITERATIONS,
+                "iteration count " + iterations + " is below " + PBKDF2_ITERATIONS);
         SecretKeySpec aesKey = derive(passphrase, kdfParams.getSalt(), iterations);
         try {
             Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");

@@ -199,8 +199,15 @@ public final class NotaryKeyManager {
     /** The plaintext opt-in: environment variable, else JVM property (it is not a secret), exactly "true". */
     static boolean plaintextKeyAllowed() {
         String env = System.getenv(ALLOW_PLAINTEXT_ENV_VAR);
-        String value = env != null ? env : System.getProperty(ALLOW_PLAINTEXT_ENV_VAR);
-        return "true".equalsIgnoreCase(value == null ? null : value.trim());
+        return isPlaintextOptIn(env != null ? env : System.getProperty(ALLOW_PLAINTEXT_ENV_VAR));
+    }
+
+    /**
+     * Exactly "true": no case folding, no trimming - "TRUE" or " true" is NOT the opt-in (gate fix F6, 2026-09-26;
+     * the documented contract always said exactly "true", the code used to accept both).
+     */
+    static boolean isPlaintextOptIn(String value) {
+        return "true".equals(value);
     }
 
     private static boolean isEncryptedOnDisk(Path privateKeyPath) {

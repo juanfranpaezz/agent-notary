@@ -16,6 +16,7 @@ public class NotaryApplication {
 
     public static void main(String[] args) {
         refusePassphraseArguments(args);
+        refusePassphraseSystemProperty();
         if (args.length > 0 && EncryptKeyFileCommand.NAME.equals(args[0])) {
             System.exit(EncryptKeyFileCommand.run(args, System.out, System.err));
         }
@@ -36,6 +37,22 @@ public class NotaryApplication {
                         + "notary key passphrase only in the environment variable " + KeyPassphraseSource.ENV_VAR
                         + " or at the terminal prompt.");
             }
+        }
+    }
+
+    /**
+     * A {@code -D}{@value KeyPassphraseSource#ENV_VAR} is refused HERE, before anything else, whether or not a
+     * passphrase will be needed. The check inside {@link KeyPassphraseSource} runs only when the passphrase is
+     * consulted, so on the plaintext opt-in path the notary used to start with the value sitting in its
+     * command line (gate fix F1, 2026-09-26). The value is never echoed.
+     */
+    static void refusePassphraseSystemProperty() {
+        if (System.getProperty(KeyPassphraseSource.ENV_VAR) != null) {
+            throw new IllegalStateException("Refusing to start: the notary key passphrase was given as the JVM "
+                    + "system property -D" + KeyPassphraseSource.ENV_VAR + " (value not echoed). A -D value is part "
+                    + "of the process command line, which process listings show to other local users. Remove it, "
+                    + "and put the passphrase in the environment variable " + KeyPassphraseSource.ENV_VAR
+                    + " or type it at the prompt.");
         }
     }
 }

@@ -193,14 +193,33 @@ home directory, and the service accepts that it no longer starts unattended. Wha
   `openssl pkey -in notary-private.key -passin env:AGENT_NOTARY_KEY_PASSPHRASE -pubout -outform DER | sha256sum`
   prints the same fingerprint as the ceremony's pipeline on `notary-public.pem` (checked 2026-09-26
   with OpenSSL 3.5.5). `notary-public.pem` is not encrypted and never changes.
+  **Windows and a non-ASCII passphrase:** on Windows, OpenSSL's `-passin env:` reads the variable in
+  the ANSI code page, not UTF-8, so a passphrase with any non-ASCII character (ñ, á, ü...) fails there
+  with "bad decrypt" although the notary itself accepts it (the JDK derives the key from UTF-8
+  bytes). Measured 2026-09-26, OpenSSL 3.5.5 from Git Bash: `env:` failed; `-passin stdin` fed by
+  `printf '%s\n' "$AGENT_NOTARY_KEY_PASSPHRASE"` and `-passin file:` holding the UTF-8 bytes both
+  printed the right fingerprint (a file holds the passphrase at rest: avoid it, or destroy it after).
+  Simplest: keep new passphrases to printable ASCII - length, not accents, is what resists guessing.
+- **Changing the passphrase without lowering the cost.** With the notary stopped, the old passphrase
+  in `AGENT_NOTARY_KEY_PASSPHRASE` and the new one in `NEW_PASSPHRASE` (both set with `read -rs`):
+  `openssl pkcs8 -topk8 -in notary-private.key -passin env:AGENT_NOTARY_KEY_PASSPHRASE -v2 aes-256-cbc -v2prf hmacWithSHA256 -iter 600000 -passout env:NEW_PASSPHRASE -out notary-private.key.new`,
+  then start the notary on a COPY of the directory holding `notary-private.key.new` renamed to
+  `notary-private.key` with the new passphrase; only when it starts, replace the file and the external
+  backup. `-iter 600000` is required: OpenSSL's default is 2048, and the notary REFUSES to start on a
+  file below 600,000 iterations ("Unsupported encrypted key file (iteration count 2048 is below
+  600000)"), even with the right passphrase. Checked 2026-09-26 with OpenSSL 3.5.5: the re-encrypted
+  file loads under the new passphrase with the same fingerprint, the old one is refused, and the same
+  command without `-iter` is refused. The same Windows non-ASCII caveat applies to `env:` here.
 - **Where the passphrase comes from.** Only the environment variable `AGENT_NOTARY_KEY_PASSPHRASE`,
   or, when it is unset, an echo-off prompt if the service runs on a real terminal (the JDK needs
   stdin and stdout to be a console; a Git Bash/mintty window is commonly NOT one - not tested here -
   so there use the variable).
   A `-DAGENT_NOTARY_KEY_PASSPHRASE=...` or any command-line argument containing "passphrase" is a
-  refusal to start. The value is never logged or printed.
+  refusal to start, checked first in `main`, whatever the key file (also on the plaintext opt-in
+  path, where no passphrase is needed). The value is never logged or printed.
 - **Refusals (exit code 1, nothing started):** an encrypted file with no passphrase; a wrong
   passphrase (or a damaged file, or a private key that does not match `notary-public.pem`); an
+  encrypted file whose PBKDF2 iteration count is below 600,000, even with the right passphrase; an
   UNENCRYPTED file without the opt-in below (the message names the migration command); an empty
   directory (a new key) with neither a passphrase nor the opt-in; a new key with a passphrase shorter
   than 12 characters. With a passphrase, a NEW key is written encrypted from its first byte.
@@ -211,7 +230,8 @@ home directory, and the service accepts that it no longer starts unattended. Wha
   is refused. Then copy the ENCRYPTED `notary-private.key` and `notary-public.pem` to a backup
   outside your home directory.
 - **Plaintext opt-in:** `AGENT_NOTARY_ALLOW_PLAINTEXT_KEY=true` (environment or `-D`, exactly
-  "true") lets an unencrypted file load, or be minted, with a WARN on every start. Only the test JVM
+  "true": lower case, no surrounding spaces; "TRUE", " true" or "yes" are NOT the opt-in) lets an
+  unencrypted file load, or be minted, with a WARN on every start. Only the test JVM
   (`notary-app/pom.xml`) and the throwaway demo scripts set it. It never applies to an encrypted file.
 
 Limits, stated plainly:

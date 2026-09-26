@@ -9,6 +9,8 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 import com.agentnotary.app.auth.ApiKeyConfig;
 import com.agentnotary.app.auth.SyntheticTestApiKeys;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.URI;
@@ -20,12 +22,16 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.CleanupMode;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
@@ -36,8 +42,37 @@ import org.junit.jupiter.api.io.TempDir;
  */
 class EncryptedKeyChildJvmStartupTest {
 
-    @TempDir
+    /**
+     * Gate fix F7 (2026-09-26): JUnit's own cleanup of a static {@code @TempDir} fails the whole class ("Failed to
+     * close extension context") when a just-destroyed child JVM still holds a file handle on Windows - seen once
+     * in 9 runs. JUnit's cleanup is off; {@link #deleteWorkDirectoryToleratingWindowsFileLocks()} does it instead.
+     */
+    @TempDir(cleanup = CleanupMode.NEVER)
     static Path work;
+
+    @AfterAll
+    static void deleteWorkDirectoryToleratingWindowsFileLocks() throws InterruptedException {
+        IOException last = null;
+        for (int attempt = 1; attempt <= 5; attempt++) {
+            try {
+                if (Files.exists(work)) {
+                    try (Stream<Path> paths = Files.walk(work)) {
+                        for (Path p : paths.sorted(Comparator.reverseOrder()).toList()) {
+                            Files.deleteIfExists(p);
+                        }
+                    }
+                }
+                return;
+            } catch (IOException | UncheckedIOException e) {
+                last = e instanceof IOException io ? io : ((UncheckedIOException) e).getCause();
+                Thread.sleep(500L * attempt);
+            }
+        }
+        // A test-only directory of throwaway keys; leaving it is not a test failure. Said, not hidden.
+        System.err.println("NOTE: could not delete the test temp directory " + work + " after 5 attempts ("
+                + last.getClass().getSimpleName() + ": a file is still locked, typically by a child JVM that Windows "
+                + "has not finished tearing down). Left for the OS temp cleanup.");
+    }
 
     private static Path keyDir;
     private static String passphrase;
@@ -111,6 +146,34 @@ class EncryptedKeyChildJvmStartupTest {
         Outcome o = run(plainDir, List.of(), List.of(), null);
         assertExitedWith(o, "is NOT encrypted");
         assertTrue(o.output().contains(EncryptKeyFileCommand.NAME));
+    }
+
+    /**
+     * Gate fix F1 (2026-09-26): on the plaintext opt-in path no passphrase is ever consulted, so the -D refusal
+     * inside {@link KeyPassphraseSource} never ran and the notary started with the value in its command line.
+     * The refusal now happens in main, unconditionally.
+     */
+    @Test
+    void passphraseAsDashD_isRefused_alsoOnThePlaintextOptInPath_whereNoPassphraseIsConsulted() throws Exception {
+        Path plainDir = work.resolve("plaintext-keys-dash-d");
+        new NotaryKeyManager(plainDir.toString(), confirm -> null, true);
+        String value = "child-jvm-dash-d-" + UUID.randomUUID();
+        Outcome o = run(plainDir, List.of("-D" + NotaryKeyManager.ALLOW_PLAINTEXT_ENV_VAR + "=true",
+                "-D" + KeyPassphraseSource.ENV_VAR + "=" + value), List.of(), null);
+        assertExitedWith(o, "system property");
+        assertFalse(o.output().contains(value), "the -D value must never be echoed");
+    }
+
+    /**
+     * Gate fix F6 (2026-09-26): the plaintext opt-in is exactly "true". "TRUE" (here as a -D, the environment
+     * opt-in removed) used to be accepted; now it is a refusal to start on a plaintext key.
+     */
+    @Test
+    void plaintextOptInSpelledTRUE_isNotTheOptIn_soAPlaintextKeyRefusesToStart() throws Exception {
+        Path plainDir = work.resolve("plaintext-keys-upper-true");
+        new NotaryKeyManager(plainDir.toString(), confirm -> null, true);
+        Outcome o = run(plainDir, List.of("-D" + NotaryKeyManager.ALLOW_PLAINTEXT_ENV_VAR + "=TRUE"), List.of(), null);
+        assertExitedWith(o, "is NOT encrypted");
     }
 
     private static Outcome run(List<String> jvmArgs, List<String> appArgs, String envPassphrase) throws Exception {
