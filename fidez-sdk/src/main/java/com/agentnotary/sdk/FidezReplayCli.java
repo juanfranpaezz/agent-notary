@@ -32,6 +32,11 @@ import java.util.List;
  * EXISTING offline verifier as a separate process, exactly as a partner would run it on their own
  * machine. This client never verifies a signature itself.
  *
+ * <p>A transport failure on an ACTION line (no HTTP answer: {@code FidezTransportFailureException}) is
+ * a line failure and the replay goes on with the next line, as a refusal and an unknown status already
+ * did. Any other exception still ends the run: a failure on a mandate line or on the public-key fetch,
+ * and on an action line a schema violation or an unreadable 201 body.
+ *
  * <p>Exit code 0 only if every line was processed and, when verification was requested, every acta
  * that all-passed verified. Refusals and FAILING actas are reported, not swallowed - a FAILING acta
  * is a valid receipt of an action that broke a rule, and the whole product is that you get one.
@@ -55,8 +60,14 @@ public final class FidezReplayCli {
     /** The whole replay, returning the process exit code. Separated from {@code main} so a test can call it. */
     public static int run(URI baseUri, Path eventsJsonl, Path outDir, Path actaVerifyJarOrNull)
             throws IOException, InterruptedException {
+        return run(new FidezClient(baseUri), eventsJsonl, outDir, actaVerifyJarOrNull);
+    }
+
+    /** Package-private on purpose: the same replay with a client a test built (a synthetic key, a short
+     *  deadline); callers get the public entry point above. */
+    static int run(FidezClient client, Path eventsJsonl, Path outDir, Path actaVerifyJarOrNull)
+            throws IOException, InterruptedException {
         Files.createDirectories(outDir);
-        FidezClient client = new FidezClient(baseUri);
 
         Path pem = outDir.resolve("notary-public-key.pem");
         Files.writeString(pem, client.notaryPublicKeyPem(), StandardCharsets.UTF_8);
@@ -141,6 +152,20 @@ public final class FidezReplayCli {
                     System.out.println("line " + lineNumber + ": OUTCOME UNKNOWN (HTTP " + e.httpStatus()
                             + ") - this action MAY OR MAY NOT have been witnessed. Resolve it before "
                             + "re-running this line: " + e.getMessage());
+                    failures++;
+                } catch (FidezClient.FidezTransportFailureException e) {
+                    // NO HTTP answer at all. It used to escape uncaught and abort the whole replay: every later
+                    // line unsent, and this one never reported as what it is. After TIMEOUT or IO the notary
+                    // may have witnessed the action before the connection went wrong - the same unknown as
+                    // above - so it is a line failure and the run goes on. UNREACHABLE is the one reason
+                    // where no connection was made, and the line says so instead of claiming an unknown.
+                    boolean noConnection = e.reason() == FidezClient.TransportFailureReason.UNREACHABLE;
+                    System.out.println("line " + lineNumber + ": NO HTTP ANSWER (" + e.reason() + ") - "
+                            + (noConnection
+                                    ? "no connection was established, so this action was not witnessed: "
+                                    : "OUTCOME UNKNOWN: this action MAY OR MAY NOT have been witnessed. Resolve "
+                                            + "it before re-running this line: ")
+                            + e.getMessage());
                     failures++;
                 }
             } else {

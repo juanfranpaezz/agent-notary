@@ -78,19 +78,35 @@ List<String> old = FidezSchemas.violationsAgainstFrozenV3(FidezSchemas.ACTA, arc
 framework, no configuration system. There is deliberately **no MCP protocol layer** here: not built,
 not stubbed, not designed.
 
-**What to catch.** Every failure of a call that was sent is a `FidezClient.FidezCallFailure`:
-`FidezRefusedException` (a 4xx: nothing posted), `FidezOutcomeUnknownException` (any other unexpected
-status: the notary may or may not have acted), `FidezUnusableResponseException` (the success status
-with an unusable body), and `FidezTransportFailureException` when there was **no HTTP answer at all**.
-That last one carries the original `IOException` as its cause and a machine-readable `reason()`:
-`TIMEOUT` (no answer before the connect or the request deadline; the client's own defaults are 10 s
-and 30 s), `UNREACHABLE` (no connection was established: refused, unknown host, no route) or `IO` (the
-connection broke mid-answer, or any other transport error). Its `httpStatus()` is `-1`, its `code()` is
-`TRANSPORT_<reason>` and its body is `null`. After `TIMEOUT` or `IO` on a write the outcome is UNKNOWN:
+**What to catch.** The failures of a call that was sent are a `FidezClient.FidezCallFailure`, except
+the few named in the next paragraph: `FidezRefusedException` (a 4xx: nothing posted),
+`FidezOutcomeUnknownException` (any other unexpected status: the notary may or may not have acted),
+`FidezUnusableResponseException` (the success status with an unusable body: from `registerMandate`,
+`submitAction` or `getActa` a body that is not a JSON document at all - cut short, empty, or an HTML
+page - and from `notaryPublicKeyPem` one that is not a PEM; after a 201 the write DID land), and
+`FidezTransportFailureException` when there was **no complete HTTP answer at all**.
+That last one carries the `IOException` behind it as its cause and a machine-readable `reason()`:
+`TIMEOUT` (no complete answer before the connect or the request deadline; the client's own defaults are
+10 s and 30 s, and the request deadline covers the WHOLE exchange, body included, so a body that stalls
+after the headers ends as a `TIMEOUT` - whose cause is then an `HttpTimeoutException` this client
+creates - instead of hanging), `UNREACHABLE` (no connection was established: refused, unknown host, no
+route) or `IO` (the connection broke mid-answer, or any other transport error). Its `httpStatus()` is
+`-1`, its `code()` is `TRANSPORT_<reason>` and its body is `null`. After `TIMEOUT` or `IO` on a write the outcome is UNKNOWN:
 resolve it by the `clientActionRef` that was sent, and re-submit only with that same ref. Until
 2026-09-25 a transport failure escaped as a bare `UncheckedIOException`, so a caller that caught only
-`FidezCallFailure` missed it. A call with no API key never reaches the wire and throws
-`FidezMissingCredentialException`, which is not in this family.
+`FidezCallFailure` missed it.
+
+**Not in that family**, stated so nobody assumes otherwise: `FidezSchemas.FidezSchemaViolation` (a
+request that does not conform, thrown before anything is sent, or a success answer that parses but has
+the wrong shape - after a 201 the write landed); `FidezMissingCredentialException` (no API key: the call
+never reaches the wire); `IllegalStateException` when the calling thread is interrupted while waiting
+(the exchange is cancelled; on a write the outcome is UNKNOWN); and `IllegalArgumentException` for an
+argument that cannot form a request, such as an `actaId` that is not valid in a URI path (nothing is
+sent). `isUp()` throws none of these: it answers `false`. `FidezReplayCli` reports a transport failure on
+an action line as a line failure (OUTCOME UNKNOWN after `TIMEOUT` or `IO`; not sent after `UNREACHABLE`)
+and goes on with the next line, as it already did for a refusal or an unknown status; any other exception
+still ends the run (a failure on a mandate line or on the public-key fetch, and on an action line a schema
+violation or an unreadable 201 body).
 
 ## Known limits, stated rather than implied
 
