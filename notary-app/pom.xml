@@ -50,6 +50,19 @@
     <build>
         <plugins>
             <plugin>
+                <!-- TEST JVM ONLY. The notary-app suite mints throwaway UNENCRYPTED keys in temp directories, so the
+                     test JVM carries the explicit plaintext opt-in (NotaryKeyManager.ALLOW_PLAINTEXT_ENV_VAR). It is
+                     an ENVIRONMENT variable so the child JVMs some tests start inherit it too. The tests of the
+                     encrypted path pass the opt-in explicitly or remove it from the child's environment. -->
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <environmentVariables>
+                        <AGENT_NOTARY_ALLOW_PLAINTEXT_KEY>true</AGENT_NOTARY_ALLOW_PLAINTEXT_KEY>
+                    </environmentVariables>
+                </configuration>
+            </plugin>
+            <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
                 <version>${spring-boot.version}</version>

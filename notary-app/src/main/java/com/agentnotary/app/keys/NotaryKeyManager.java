@@ -13,6 +13,7 @@ import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Arrays;
 import java.util.Base64;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -38,32 +39,46 @@ import org.springframework.stereotype.Component;
  *       ceremony's own first run and every throwaway demo directory.</li>
  *   <li><b>OG-1 (partial) - the private key file gets the tightest permissions this filesystem
  *       offers</b>, and the outcome is REPORTED rather than assumed: see
- *       {@link #privateKeyPermissionsNote()}. This is NOT encryption. The file is still plain base64
- *       PKCS8 and there is deliberately no passphrase scheme here - inventing one would mean
- *       inventing where the passphrase lives, which is the actual unsolved problem. What protects
- *       the key at rest is full-disk encryption of the machine it sits on; README "Limits" says so
- *       in those words.</li>
+ *       {@link #privateKeyPermissionsNote()}. Permissions are not encryption; see the next item.</li>
+ *   <li><b>2026-09-26 - the private key file is ENCRYPTED with a passphrase</b> (founder decision
+ *       25-09-2026: a password on the key file, a backup outside his home, and the service no longer
+ *       starts unattended). The file is a PKCS#8 EncryptedPrivateKeyInfo, see
+ *       {@link PassphraseKeyFileCodec}; the passphrase comes ONLY from the environment variable
+ *       {@value KeyPassphraseSource#ENV_VAR} or an echo-off terminal prompt, see
+ *       {@link KeyPassphraseSource}. An encrypted file with no or a wrong passphrase is a refusal to
+ *       start. A NEW key is minted encrypted when a passphrase is available. An UNENCRYPTED file (the
+ *       legacy format, or a new one minted with no passphrase) is used only behind the explicit opt-in
+ *       {@value #ALLOW_PLAINTEXT_ENV_VAR}=true, with a WARN; without it, a refusal naming the one-time
+ *       migration command {@link EncryptKeyFileCommand}.</li>
  * </ul>
  */
 @Component
 public final class NotaryKeyManager {
 
     public static final String ENV_VAR = "AGENT_NOTARY_KEY_DIR";
-    private static final String PRIVATE_KEY_FILE = "notary-private.key";
-    private static final String PUBLIC_KEY_FILE = "notary-public.pem";
+    /** Explicit opt-in to run on an UNENCRYPTED private key file (tests, the throwaway demo). Exactly "true". */
+    public static final String ALLOW_PLAINTEXT_ENV_VAR = "AGENT_NOTARY_ALLOW_PLAINTEXT_KEY";
+    static final String PRIVATE_KEY_FILE = "notary-private.key";
+    static final String PUBLIC_KEY_FILE = "notary-public.pem";
 
     private static final Logger log = LoggerFactory.getLogger(NotaryKeyManager.class);
 
     private final NotarySigner signer;
     private final Path keyDir;
     private final String privateKeyPermissionsNote;
+    private final boolean privateKeyEncrypted;
 
     public NotaryKeyManager() {
-        this(requireEnv());
+        this(requireEnv(), KeyPassphraseSource.fromEnvironmentOrTerminal(), plaintextKeyAllowed());
     }
 
-    /** Package-visible constructor used directly by tests, bypassing {@link System#getenv()}. */
+    /** Package-visible constructor used directly by tests, bypassing {@link System#getenv()} for the directory. */
     NotaryKeyManager(String keyDirPath) {
+        this(keyDirPath, KeyPassphraseSource.fromEnvironmentOrTerminal(), plaintextKeyAllowed());
+    }
+
+    /** Package-visible constructor with every input explicit, so tests control passphrase and opt-in. */
+    NotaryKeyManager(String keyDirPath, KeyPassphraseSource passphraseSource, boolean allowPlaintextKey) {
         if (keyDirPath == null || keyDirPath.isBlank()) {
             throw new IllegalStateException(
                     "Refusing to start: " + ENV_VAR + " is not set. The notary key must live in a file "
@@ -99,14 +114,18 @@ public final class NotaryKeyManager {
         }
         KeyPair keyPair;
         if (hasPrivate) {
-            keyPair = loadExisting(privateKeyPath, publicKeyPath);
+            keyPair = loadExisting(privateKeyPath, publicKeyPath, passphraseSource, allowPlaintextKey);
             log.info("Loaded existing notary ML-DSA-65 key pair from {}", keyDir);
         } else {
             keyPair = BcMlDsaSigner.generateKeyPair();
-            persist(keyPair, privateKeyPath, publicKeyPath);
+            persist(keyPair, privateKeyPath, publicKeyPath, passphraseSource, allowPlaintextKey);
             log.info("Generated a new notary ML-DSA-65 key pair at {}", keyDir);
         }
-        this.privateKeyPermissionsNote = hardenPrivateKeyFile(privateKeyPath);
+        this.privateKeyEncrypted = isEncryptedOnDisk(privateKeyPath);
+        if (privateKeyEncrypted) {
+            log.info("Notary private key file is ENCRYPTED at rest ({})", PassphraseKeyFileCodec.DESCRIPTION);
+        }
+        this.privateKeyPermissionsNote = hardenPrivateKeyFile(privateKeyPath, privateKeyEncrypted);
         log.info("Notary private key file permissions: {}", privateKeyPermissionsNote);
         this.signer = new BcMlDsaSigner(keyPair);
     }
@@ -137,29 +156,36 @@ public final class NotaryKeyManager {
 
     /**
      * Tightens the private key file to owner-only where the filesystem allows it, and REPORTS what it
-     * managed to do. No passphrase scheme is attempted on purpose: a passphrase needs somewhere to
-     * live, and inventing that here would move the secret rather than protect it.
+     * managed to do, together with whether the file's contents are passphrase-encrypted.
      *
      * <p>The non-POSIX branch deliberately does NOT fall back to {@code File.setWritable(false, ..)}:
      * on Windows that sets the read-only attribute, which does not stop any read at all and does make
      * later maintenance of the directory fail. A fallback that changes nothing about the threat and
      * breaks something else is worse than an honest report.
      */
-    private static String hardenPrivateKeyFile(Path privateKeyPath) {
+    private static String hardenPrivateKeyFile(Path privateKeyPath, boolean encrypted) {
+        String atRest = encrypted
+                ? "Its contents are passphrase-ENCRYPTED (" + PassphraseKeyFileCodec.DESCRIPTION + ")."
+                : "Its contents are UNENCRYPTED plain base64 PKCS8 (explicit plaintext opt-in); at rest only "
+                        + "full-disk encryption protects it - see README Limits.";
         PosixFileAttributeView posix =
                 Files.getFileAttributeView(privateKeyPath, PosixFileAttributeView.class);
         if (posix == null) {
             return "NOT_HARDENED: " + privateKeyPath.getFileSystem().getClass().getSimpleName()
                     + " exposes no POSIX permissions (Windows/NTFS), so this file is readable by "
-                    + "anything running as this user. At rest it is protected by full-disk encryption "
-                    + "alone - see README Limits.";
+                    + "anything running as this user. " + atRest;
         }
         try {
             Files.setPosixFilePermissions(privateKeyPath, PosixFilePermissions.fromString("rw-------"));
-            return "OWNER_ONLY: rw------- (POSIX). The file is still unencrypted plain base64 PKCS8.";
+            return "OWNER_ONLY: rw------- (POSIX). " + atRest;
         } catch (IOException | UnsupportedOperationException e) {
-            return "NOT_HARDENED: the filesystem refused the permission change (" + e + ").";
+            return "NOT_HARDENED: the filesystem refused the permission change (" + e + "). " + atRest;
         }
+    }
+
+    /** True when the private key file on disk is passphrase-encrypted. */
+    public boolean privateKeyEncrypted() {
+        return privateKeyEncrypted;
     }
 
     private static String requireEnv() {
@@ -170,29 +196,150 @@ public final class NotaryKeyManager {
         return env != null ? env : System.getProperty(ENV_VAR);
     }
 
-    private static KeyPair loadExisting(Path privateKeyPath, Path publicKeyPath) {
+    /** The plaintext opt-in: environment variable, else JVM property (it is not a secret), exactly "true". */
+    static boolean plaintextKeyAllowed() {
+        String env = System.getenv(ALLOW_PLAINTEXT_ENV_VAR);
+        String value = env != null ? env : System.getProperty(ALLOW_PLAINTEXT_ENV_VAR);
+        return "true".equalsIgnoreCase(value == null ? null : value.trim());
+    }
+
+    private static boolean isEncryptedOnDisk(Path privateKeyPath) {
         try {
-            byte[] privateBytes = Base64.getDecoder().decode(Files.readString(privateKeyPath, StandardCharsets.UTF_8).trim());
+            return PassphraseKeyFileCodec.isEncrypted(Files.readString(privateKeyPath, StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            throw new UncheckedIOException("Could not read the notary private key file " + privateKeyPath, e);
+        }
+    }
+
+    private static KeyPair loadExisting(Path privateKeyPath, Path publicKeyPath, KeyPassphraseSource passphraseSource,
+                                        boolean allowPlaintextKey) {
+        try {
+            String privateText = Files.readString(privateKeyPath, StandardCharsets.UTF_8);
             String publicPem = Files.readString(publicKeyPath, StandardCharsets.UTF_8);
             PublicKeyPemCodec.Decoded decoded = PublicKeyPemCodec.decode(publicPem);
             if (!BcMlDsaSigner.ALGORITHM.equals(decoded.algorithm())) {
                 throw new IllegalStateException("Key file at " + publicKeyPath + " declares algorithm "
                         + decoded.algorithm() + ", expected " + BcMlDsaSigner.ALGORITHM);
             }
-            PrivateKey privateKey = BcMlDsaSigner.decodePrivateKey(privateBytes);
             PublicKey publicKey = BcMlDsaSigner.decodePublicKey(decoded.x509Encoded());
+            if (PassphraseKeyFileCodec.isEncrypted(privateText)) {
+                // The plaintext opt-in deliberately plays NO part here: an encrypted file never loads without
+                // its passphrase.
+                return new KeyPair(publicKey, decryptPrivateKey(privateText, privateKeyPath, publicKey, passphraseSource));
+            }
+            if (!allowPlaintextKey) {
+                throw new IllegalStateException("Refusing to start: the notary private key file " + privateKeyPath
+                        + " is NOT encrypted. Encrypt it once, in place, with `java -jar notary-app.jar "
+                        + EncryptKeyFileCommand.NAME + "` (passphrase from the environment variable "
+                        + KeyPassphraseSource.ENV_VAR + " or the terminal prompt, never a command-line argument), "
+                        + "then back up the ENCRYPTED file outside your home directory. To run on an unencrypted "
+                        + "key anyway (tests, a throwaway demo), set " + ALLOW_PLAINTEXT_ENV_VAR + "=true explicitly.");
+            }
+            log.warn("UNENCRYPTED notary private key file {} loaded only because {}=true. Anyone who can read this "
+                    + "file can sign as the notary. Encrypt it with `java -jar notary-app.jar {}`.",
+                    privateKeyPath, ALLOW_PLAINTEXT_ENV_VAR, EncryptKeyFileCommand.NAME);
+            byte[] privateBytes = Base64.getDecoder().decode(privateText.trim());
+            PrivateKey privateKey = BcMlDsaSigner.decodePrivateKey(privateBytes);
             return new KeyPair(publicKey, privateKey);
         } catch (IOException e) {
             throw new UncheckedIOException("Could not read the existing notary key files in " + privateKeyPath.getParent(), e);
         }
     }
 
-    private static void persist(KeyPair keyPair, Path privateKeyPath, Path publicKeyPath) {
+    private static PrivateKey decryptPrivateKey(String privateText, Path privateKeyPath, PublicKey publicKey,
+                                                KeyPassphraseSource passphraseSource) {
+        char[] passphrase = passphraseSource.passphrase(false);
+        if (passphrase == null) {
+            throw new IllegalStateException("Refusing to start: the notary private key file " + privateKeyPath
+                    + " is ENCRYPTED and no passphrase was given. Set the environment variable "
+                    + KeyPassphraseSource.ENV_VAR + " (never a -D or a command-line argument), or start the "
+                    + "service from a terminal so it can prompt. " + ALLOW_PLAINTEXT_ENV_VAR
+                    + " does not apply to an encrypted file: there is no unencrypted fallback.");
+        }
+        byte[] pkcs8 = null;
+        PrivateKey privateKey;
         try {
-            // Private key: base64 of its PKCS8 encoding, in a file outside the repo. Beta-1 limit (see
-            // README "Limits"): no OS-level file permission hardening and no HSM/KMS yet — Phase 2 work.
-            Files.writeString(privateKeyPath, Base64.getEncoder().encodeToString(keyPair.getPrivate().getEncoded()),
-                    StandardCharsets.UTF_8);
+            pkcs8 = PassphraseKeyFileCodec.decrypt(privateText, passphrase);
+            privateKey = BcMlDsaSigner.decodePrivateKey(pkcs8);
+        } catch (PassphraseKeyFileCodec.WrongPassphraseException | IllegalStateException e) {
+            if (e instanceof IllegalStateException ise && ise.getMessage() != null
+                    && ise.getMessage().startsWith("Unsupported encrypted key file")) {
+                throw new IllegalStateException("Refusing to start: " + ise.getMessage());
+            }
+            throw wrongPassphrase(privateKeyPath);
+        } finally {
+            Arrays.fill(passphrase, '\0');
+            if (pkcs8 != null) {
+                Arrays.fill(pkcs8, (byte) 0);
+            }
+        }
+        requireHalvesMatch(new KeyPair(publicKey, privateKey), privateKeyPath);
+        return privateKey;
+    }
+
+    private static IllegalStateException wrongPassphrase(Path privateKeyPath) {
+        return new IllegalStateException("Refusing to start: the passphrase given (environment variable "
+                + KeyPassphraseSource.ENV_VAR + " or the prompt) did not decrypt the notary private key file "
+                + privateKeyPath + ". Either the passphrase is wrong or the file is damaged; if the passphrase "
+                + "is certainly right, restore the ENCRYPTED file from the external backup.");
+    }
+
+    /**
+     * Signs a fixed probe with the private half and verifies it with the public half. A decryption that
+     * produced a key which is not the notary's (wrong passphrase that slipped past the padding check, a
+     * file from another directory) is a refusal, never a notary that signs actas nobody can verify.
+     */
+    static void requireHalvesMatch(KeyPair keyPair, Path privateKeyPath) {
+        byte[] probe = "agent-notary key pair consistency probe".getBytes(StandardCharsets.UTF_8);
+        boolean matches;
+        try {
+            matches = BcMlDsaSigner.verifyStatic(probe, new BcMlDsaSigner(keyPair).sign(probe),
+                    keyPair.getPublic().getEncoded());
+        } catch (RuntimeException e) {
+            matches = false;
+        }
+        if (!matches) {
+            throw new IllegalStateException("Refusing to start: the private key in " + privateKeyPath
+                    + " does not match " + PUBLIC_KEY_FILE + " in the same directory. Wrong passphrase, or the "
+                    + "two files come from different key pairs.");
+        }
+    }
+
+    private static void persist(KeyPair keyPair, Path privateKeyPath, Path publicKeyPath,
+                                KeyPassphraseSource passphraseSource, boolean allowPlaintextKey) {
+        char[] passphrase = passphraseSource.passphrase(true);
+        String privateText;
+        try {
+            if (passphrase == null) {
+                if (!allowPlaintextKey) {
+                    throw new IllegalStateException("Refusing to start: the notary key directory "
+                            + privateKeyPath.getParent() + " is empty, so a NEW key pair would be generated, and no "
+                            + "passphrase was given to encrypt it. Set the environment variable "
+                            + KeyPassphraseSource.ENV_VAR + " (at least " + PassphraseKeyFileCodec.MIN_NEW_PASSPHRASE_LENGTH
+                            + " characters; never a -D or a command-line argument) or start from a terminal so "
+                            + "it can prompt. For a throwaway key only, set " + ALLOW_PLAINTEXT_ENV_VAR
+                            + "=true. Nothing was written.");
+                }
+                log.warn("Minting an UNENCRYPTED notary private key at {} because {}=true and no passphrase was given.",
+                        privateKeyPath, ALLOW_PLAINTEXT_ENV_VAR);
+                privateText = Base64.getEncoder().encodeToString(keyPair.getPrivate().getEncoded());
+            } else {
+                if (passphrase.length < PassphraseKeyFileCodec.MIN_NEW_PASSPHRASE_LENGTH) {
+                    throw new IllegalStateException("Refusing to start: a NEW encrypted notary key needs a "
+                            + "passphrase of at least " + PassphraseKeyFileCodec.MIN_NEW_PASSPHRASE_LENGTH
+                            + " characters; the one given is shorter. Nothing was written.");
+                }
+                privateText = PassphraseKeyFileCodec.encrypt(keyPair.getPrivate().getEncoded(), passphrase);
+            }
+        } finally {
+            if (passphrase != null) {
+                Arrays.fill(passphrase, '\0');
+            }
+        }
+        try {
+            // Private key: PKCS8, passphrase-encrypted unless the plaintext opt-in minted it without one; in a
+            // file outside the repo. No HSM/KMS yet - Phase 2 work.
+            Files.writeString(privateKeyPath, privateText, StandardCharsets.UTF_8);
             Files.writeString(publicKeyPath, PublicKeyPemCodec.encode(BcMlDsaSigner.ALGORITHM, keyPair.getPublic().getEncoded()),
                     StandardCharsets.UTF_8);
         } catch (IOException e) {

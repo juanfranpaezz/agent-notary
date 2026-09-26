@@ -173,12 +173,69 @@ To run the service by hand instead of through the demo script:
 ```
 export AGENT_NOTARY_KEY_DIR=/some/path/outside/this/repo
 export FIDEZ_API_KEYS_FILE=/some/path/outside/this/repo/api-keys   # one 'principalId=key' line per principal
+read -rs AGENT_NOTARY_KEY_PASSPHRASE && export AGENT_NOTARY_KEY_PASSPHRASE   # typed, not echoed, not in history
 java -jar notary-app/target/notary-app-0.1.0-beta1.jar
 ```
 
 The service refuses to start if `AGENT_NOTARY_KEY_DIR` is not set (fail-closed — there is no insecure
 default key). On first start it generates a new ML-DSA-65 key pair into that directory
 (`notary-private.key`, `notary-public.pem`); on later starts it loads the existing one.
+
+### The key file passphrase (since 2026-09-26)
+
+Founder decision of 25-09-2026: the private key file gets a password, its backup lives outside his
+home directory, and the service accepts that it no longer starts unattended. What the code does:
+
+- **Format.** `notary-private.key` is a standard PKCS#8 `EncryptedPrivateKeyInfo`, PEM
+  `-----BEGIN ENCRYPTED PRIVATE KEY-----`: PBES2 with PBKDF2-HMAC-SHA256 (600,000 iterations, random
+  16-byte salt) and AES-256-CBC (random IV). The JDK does the cryptography; bcprov only builds the
+  ASN.1. OpenSSL reads the same file, so the encrypted backup is recoverable without this program:
+  `openssl pkey -in notary-private.key -passin env:AGENT_NOTARY_KEY_PASSPHRASE -pubout -outform DER | sha256sum`
+  prints the same fingerprint as the ceremony's pipeline on `notary-public.pem` (checked 2026-09-26
+  with OpenSSL 3.5.5). `notary-public.pem` is not encrypted and never changes.
+- **Where the passphrase comes from.** Only the environment variable `AGENT_NOTARY_KEY_PASSPHRASE`,
+  or, when it is unset, an echo-off prompt if the service runs on a real terminal (the JDK needs
+  stdin and stdout to be a console; a Git Bash/mintty window is commonly NOT one - not tested here -
+  so there use the variable).
+  A `-DAGENT_NOTARY_KEY_PASSPHRASE=...` or any command-line argument containing "passphrase" is a
+  refusal to start. The value is never logged or printed.
+- **Refusals (exit code 1, nothing started):** an encrypted file with no passphrase; a wrong
+  passphrase (or a damaged file, or a private key that does not match `notary-public.pem`); an
+  UNENCRYPTED file without the opt-in below (the message names the migration command); an empty
+  directory (a new key) with neither a passphrase nor the opt-in; a new key with a passphrase shorter
+  than 12 characters. With a passphrase, a NEW key is written encrypted from its first byte.
+- **One-time migration of an existing plaintext key:** `java -jar notary-app-0.1.0-beta1.jar encrypt-key-file`
+  with `AGENT_NOTARY_KEY_DIR` set and the passphrase in the variable (or typed twice at the prompt).
+  It encrypts in place (temp file in the same directory, one atomic rename), re-reads and verifies
+  the result, prints the unchanged fingerprint, and writes NO plaintext backup; any extra argument
+  is refused. Then copy the ENCRYPTED `notary-private.key` and `notary-public.pem` to a backup
+  outside your home directory.
+- **Plaintext opt-in:** `AGENT_NOTARY_ALLOW_PLAINTEXT_KEY=true` (environment or `-D`, exactly
+  "true") lets an unencrypted file load, or be minted, with a WARN on every start. Only the test JVM
+  (`notary-app/pom.xml`) and the throwaway demo scripts set it. It never applies to an encrypted file.
+
+Limits, stated plainly:
+
+- The service no longer starts unattended: every start, including after a crash or a reboot, waits
+  for a human with the passphrase.
+- While the notary runs, the passphrase sits in its process environment, readable by the same OS
+  user and by administrators; `unset` it in the shell after start, but it cannot be removed from the
+  running process. The decrypted key is in JVM memory while the service runs (no HSM). Copies of the
+  passphrase are zeroed after use where the JDK allows it (the environment string cannot be).
+- It protects the file at rest (a stolen disk, a copied file, a backup). It does not protect against
+  malware running as the same user while the notary runs or while the passphrase is typed.
+- PBKDF2 is not memory-hard: a short or guessable passphrase can be brute-forced offline from a
+  stolen file. The 12-character minimum is a length check, not a strength check.
+- AES-CBC carries no integrity tag: a tampered file is reported as "wrong passphrase or damaged
+  file" (or as a key that does not match `notary-public.pem`), not as tampering.
+- The migration cannot erase the old plaintext bytes from the disk's free space, nor any earlier
+  plaintext copy (backups, sync folders): destroy those by hand.
+- A forgotten passphrase is a lost key. The backup is encrypted with the same passphrase; there is no
+  recovery path other than the revocation runbook and a new identity.
+- The terminal-prompt path is not covered by automated tests (the test JVMs have no terminal); the
+  environment-variable path is (unit tests, a child JVM of the real `main`, and the packaged jar).
+- An argument is recognised as a passphrase only if it contains the word "passphrase"; a bare
+  value cannot be recognised.
 
 ### API keys (the client-key model, since 2026-09-24)
 
@@ -546,15 +603,12 @@ although USD 24,000 went to one payee whose budget is USD 20,000 a month. N6 is 
   `ActaStore`) behind the same interfaces a database-backed implementation would need, so swapping in
   Postgres later (Phase 1) does not change any caller. Restarting the process loses every mandate,
   posting and acta. There is no persistence yet.
-- **Single notary key, no HSM/KMS, and NO PASSPHRASE ON THE PRIVATE KEY FILE.** The private key is a
-  plain file on disk (base64 PKCS8). It is not encrypted, it is not passphrase-wrapped, and nothing
-  in this build asks for a secret before using it. That is a deliberate choice, not an oversight: a
-  passphrase has to live somewhere, and a passphrase typed into a prompt, stored beside the key or
-  read from an environment variable moves the secret rather than protecting it, while making the
-  notary unable to restart unattended. **What actually protects this key at rest is full-disk
-  encryption of the machine it sits on.** If that machine's disk is not encrypted, the key is
-  readable by anyone who gets the disk, and no other control in this build changes that. Since
-  2026-09-20 the file is tightened to owner-only (`rw-------`) where the filesystem supports POSIX
+- **Single notary key, no HSM/KMS. The private key FILE is passphrase-encrypted since 2026-09-26**
+  (section "The key file passphrase" above, with its own limits). Encryption protects the file at
+  rest only: the decrypted key lives in the notary's memory while it runs, and **full-disk encryption
+  is still what protects whatever the migration could not erase** (old plaintext sectors, older
+  plaintext copies). A key file kept UNENCRYPTED behind `AGENT_NOTARY_ALLOW_PLAINTEXT_KEY=true` is
+  protected by full-disk encryption alone, exactly as before. Since 2026-09-20 the file is tightened to owner-only (`rw-------`) where the filesystem supports POSIX
   permissions; on Windows/NTFS, where the key ceremony actually runs, no POSIX permissions exist and
   the app SAYS SO on every start (`Notary private key file permissions: NOT_HARDENED: ...`) instead
   of implying a protection it does not have. A real answer - an HSM, a KMS, or an OS keystore - is

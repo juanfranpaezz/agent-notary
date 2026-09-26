@@ -59,6 +59,7 @@ mkdir -p "$OUTPUT_DIR"
 # would point this at a durable, backed-up location). NotaryKeyManager fails closed if this is unset.
 KEY_DIR="$(mktemp -d)"
 export AGENT_NOTARY_KEY_DIR="$KEY_DIR"
+export AGENT_NOTARY_ALLOW_PLAINTEXT_KEY=true   # throwaway demo key only: the explicit plaintext opt-in; never for a real notary key
 
 # Since 2026-09-24 the notary refuses to start without an API key and answers 401 to any request without
 # one. The demo generates a RANDOM key for its one principal on every run (there is no fixed key in this

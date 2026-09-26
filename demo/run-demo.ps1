@@ -87,6 +87,7 @@ New-Item -ItemType Directory -Path $OutputDir | Out-Null
 $KeyDir = Join-Path ([System.IO.Path]::GetTempPath()) ("agent-notary-demo-" + [System.Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $KeyDir | Out-Null
 $env:AGENT_NOTARY_KEY_DIR = $KeyDir
+$env:AGENT_NOTARY_ALLOW_PLAINTEXT_KEY = "true"   # throwaway demo key only: the explicit plaintext opt-in; never for a real notary key
 
 # Since 2026-09-24 the notary refuses to start without an API key and answers 401 to any request without
 # one. The demo generates a RANDOM key for its one principal on every run (there is no fixed key in this
