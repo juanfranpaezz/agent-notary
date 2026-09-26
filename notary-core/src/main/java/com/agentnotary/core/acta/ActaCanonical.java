@@ -147,6 +147,11 @@ public final class ActaCanonical {
      *  actas keep their Run 1 / Run 2 bytes. */
     public static final String V5_MONTH_CAP_TAIL_TAG = "v5-month-cap";
 
+    /** Four-controls Run 4 (N6): tag of the per-counterparty segment, appended to the v5 tail LAST (after the
+     *  month-cap segment, if any) ONLY when the snapshot declares the per-counterparty cap, so N7, N5 and N1
+     *  v5 actas keep their Run 1-3 bytes. */
+    public static final String V5_COUNTERPARTY_CAP_TAIL_TAG = "v5-counterparty-cap";
+
     /** The acta salt is 256 bits, rendered as 64 lowercase hex characters. */
     public static final int ACTA_SALT_BYTES = 32;
 
@@ -237,7 +242,8 @@ public final class ActaCanonical {
                         record.actaSalt(), record.evidenceSource(), record.bodyErasedAt(),
                         record.clientActionRefOrNull()), record.counterpartyNewUnderMandate(),
                 record.rollingWindowTotalMinorIncludingThis(), record.rollingWindowCountIncludingThis(),
-                record.monthTotalMinorIncludingThis(), record.monthPeriodKey());
+                record.monthTotalMinorIncludingThis(), record.monthPeriodKey(),
+                record.counterpartyPeriodTotalMinorIncludingThis(), record.counterpartyPeriodKey());
     }
 
     /** The v4 form (no control observation). Emits the v5 tail only if {@code attributes} declares v5. */
@@ -305,6 +311,31 @@ public final class ActaCanonical {
                                         Integer rollingWindowCountIncludingThisOrNull,
                                         Long monthTotalMinorIncludingThisOrNull,
                                         String monthPeriodKeyOrNull) {
+        return canonicalFacts(actaId, notaryTimestamp, railTimestampOrNull, mandate, event, railOrNull,
+                approvalOrNull, cumulativeDayTotalMinorIncludingThis, ledgerEffect, maxTimestampSkewSeconds,
+                attributes, counterpartyNewUnderMandateOrNull, rollingWindowTotalMinorIncludingThisOrNull,
+                rollingWindowCountIncludingThisOrNull, monthTotalMinorIncludingThisOrNull, monthPeriodKeyOrNull,
+                null, null);
+    }
+
+    /**
+     * The full form since four-controls Run 4 (N6, per-counterparty cap). Identical to the Run 3 form for
+     * every acta whose snapshot declares no per-counterparty cap. When it declares one (v5 only), a last
+     * segment follows: {@link #V5_COUNTERPARTY_CAP_TAIL_TAG}, the snapshot's {@code perCounterpartyMaxMinor},
+     * {@code perCounterpartyPeriod}, {@code perCounterpartyRollingSeconds} and {@code capTimeZone}, then the
+     * notary-observed {@code counterpartyPeriodTotalMinorIncludingThis} and {@code counterpartyPeriodKey}.
+     */
+    public static String canonicalFacts(String actaId, Instant notaryTimestamp, Instant railTimestampOrNull,
+                                        MandateSnapshot mandate, ActionEventCore event, RailConfirmation railOrNull,
+                                        HumanApproval approvalOrNull, long cumulativeDayTotalMinorIncludingThis,
+                                        LedgerEffect ledgerEffect, long maxTimestampSkewSeconds,
+                                        SignedAttributes attributes, Boolean counterpartyNewUnderMandateOrNull,
+                                        Long rollingWindowTotalMinorIncludingThisOrNull,
+                                        Integer rollingWindowCountIncludingThisOrNull,
+                                        Long monthTotalMinorIncludingThisOrNull,
+                                        String monthPeriodKeyOrNull,
+                                        Long counterpartyPeriodTotalMinorIncludingThisOrNull,
+                                        String counterpartyPeriodKeyOrNull) {
         StringBuilder sb = new StringBuilder();
 
         // The salt goes FIRST (PRIVACY-DESIGN A1): everything after it is prefixed by 256 unguessable
@@ -408,6 +439,17 @@ public final class ActaCanonical {
                 field(sb, mandate.capTimeZone());
                 field(sb, stringOrNull(monthTotalMinorIncludingThisOrNull));
                 field(sb, monthPeriodKeyOrNull);
+            }
+            // N6 segment (four-controls Run 4): only when the per-counterparty cap is declared, LAST, so
+            // N7/N5/N1 v5 bytes hold. The zone is repeated here so an N6-only calendar cap signs its zone.
+            if (mandate.declaresCounterpartyCap()) {
+                field(sb, V5_COUNTERPARTY_CAP_TAIL_TAG);
+                field(sb, stringOrNull(mandate.perCounterpartyMaxMinor()));
+                field(sb, mandate.perCounterpartyPeriod());
+                field(sb, stringOrNull(mandate.perCounterpartyRollingSeconds()));
+                field(sb, mandate.capTimeZone());
+                field(sb, stringOrNull(counterpartyPeriodTotalMinorIncludingThisOrNull));
+                field(sb, counterpartyPeriodKeyOrNull);
             }
         }
 
@@ -521,23 +563,32 @@ public final class ActaCanonical {
         boolean monthDeclared = snapshot != null && snapshot.declaresMonthCap();
         boolean monthTotalObserved = record.monthTotalMinorIncludingThis() != null;
         boolean monthKeyObserved = record.monthPeriodKey() != null;
+        // Run 4 (N6): the per-counterparty cap carries its total, plus its period key iff CALENDAR_MONTH.
+        boolean counterpartyCapDeclared = snapshot != null && snapshot.declaresCounterpartyCap();
+        boolean counterpartyCalendar = counterpartyCapDeclared && snapshot.declaresCounterpartyCalendarPeriod();
+        boolean counterpartyTotalObserved = record.counterpartyPeriodTotalMinorIncludingThis() != null;
+        boolean counterpartyKeyObserved = record.counterpartyPeriodKey() != null;
         boolean carriesObservation = n7Observed || rollingTotalObserved || rollingCountObserved
-                || monthTotalObserved || monthKeyObserved;
+                || monthTotalObserved || monthKeyObserved || counterpartyTotalObserved || counterpartyKeyObserved;
         if (v4 && (snapshotDeclaresControl || carriesObservation)) {
             return "ACTA_FORMAT_UNSUPPORTED: this acta declares " + ACTA_FORMAT_VERSION + " but carries "
                     + "four-controls fields (newCounterpartyRequiresApproval / counterpartyNewUnderMandate / "
-                    + "rollingWindow* / perMonthMaxMinor / capTimeZone / month*), "
+                    + "rollingWindow* / perMonthMaxMinor / capTimeZone / month* / perCounterparty* / "
+                    + "counterpartyPeriod*), "
                     + "which " + ACTA_FORMAT_VERSION + " never signs. Those bytes are covered by no hash and "
                     + "no signature, so the record is refused rather than re-hashed without them.";
         }
         boolean pairingHolds = n7Declared == n7Observed
                 && rollingDeclared == rollingTotalObserved && rollingDeclared == rollingCountObserved
-                && monthDeclared == monthTotalObserved && monthDeclared == monthKeyObserved;
-        if (v5 && (rollingDeclared || monthDeclared) && !pairingHolds) {
+                && monthDeclared == monthTotalObserved && monthDeclared == monthKeyObserved
+                && counterpartyCapDeclared == counterpartyTotalObserved && counterpartyCalendar == counterpartyKeyObserved;
+        if (v5 && (rollingDeclared || monthDeclared || counterpartyCapDeclared) && !pairingHolds) {
             return "ACTA_FORMAT_UNSUPPORTED: this acta declares " + ACTA_FORMAT_VERSION_V5 + " but its control "
                     + "tail does not match its snapshot (a declared rolling window needs both "
                     + "rollingWindowTotalMinorIncludingThis and rollingWindowCountIncludingThis; a declared "
                     + "month cap needs both monthTotalMinorIncludingThis and monthPeriodKey; a declared "
+                    + "per-counterparty cap needs counterpartyPeriodTotalMinorIncludingThis, plus "
+                    + "counterpartyPeriodKey iff its period is CALENDAR_MONTH; a declared "
                     + "newCounterpartyRequiresApproval needs counterpartyNewUnderMandate; an undeclared control "
                     + "carries no observation). A " + ACTA_FORMAT_VERSION_V5 + " acta like that is not one this "
                     + "build ever emits.";

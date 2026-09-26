@@ -154,6 +154,36 @@ public final class ActaBuilder {
                                    Long rollingWindowTotalMinorIncludingThisOrNull,
                                    Integer rollingWindowCountIncludingThisOrNull,
                                    Long monthTotalMinorIncludingThisOrNull) {
+        return build(actaId, notaryTimestamp, railTimestampOrNull, mandateOrNull, event, railOrNull, approvalOrNull,
+                cumulativeDayTotalMinorIncludingThis, ledgerEffect, maxTimestampSkewSeconds, previousHash, chainSeq,
+                signer, approvalFirstUse, railTransactionFirstUse, actaSalt, evidenceSource, clientActionRefOrNull,
+                counterpartyNewUnderMandateOrNull, rollingWindowTotalMinorIncludingThisOrNull,
+                rollingWindowCountIncludingThisOrNull, monthTotalMinorIncludingThisOrNull, null);
+    }
+
+    /**
+     * The full form since four-controls Run 4 (N6 "tope acumulado por destinatario", dec-189, 2026-09-25).
+     *
+     * @param counterpartyPeriodTotalMinorIncludingThisOrNull the notary's own saturating sum of the positive
+     *        amounts it witnessed for this principal, mandate id, currency and normalised counterparty over the
+     *        snapshot's declared period (calendar month in {@code capTimeZone}, or the rolling window), INCLUDING
+     *        this action. Read and recorded ONLY when the snapshot declares the per-counterparty cap. When declared
+     *        and {@code null} (a caller with no chain knowledge), this action alone is used:
+     *        {@code max(amount, 0)}. The ingest path always passes the real value. For CALENDAR_MONTH the month
+     *        key recorded next to it is derived here from the notary timestamp and the declared zone.
+     */
+    public static ActaRecord build(String actaId, Instant notaryTimestamp, Instant railTimestampOrNull,
+                                   MandateSnapshot mandateOrNull, ActionEventCore event,
+                                   RailConfirmation railOrNull, HumanApproval approvalOrNull,
+                                   long cumulativeDayTotalMinorIncludingThis, LedgerEffect ledgerEffect,
+                                   long maxTimestampSkewSeconds, String previousHash, long chainSeq,
+                                   NotarySigner signer, boolean approvalFirstUse, boolean railTransactionFirstUse,
+                                   String actaSalt, String evidenceSource, String clientActionRefOrNull,
+                                   Boolean counterpartyNewUnderMandateOrNull,
+                                   Long rollingWindowTotalMinorIncludingThisOrNull,
+                                   Integer rollingWindowCountIncludingThisOrNull,
+                                   Long monthTotalMinorIncludingThisOrNull,
+                                   Long counterpartyPeriodTotalMinorIncludingThisOrNull) {
 
         // v5 iff the mandate declares a control; v4 (byte-identical to before) otherwise.
         boolean declaresControl = mandateOrNull != null && mandateOrNull.declaresAnyControl();
@@ -178,6 +208,15 @@ public final class ActaBuilder {
                 : (monthTotalMinorIncludingThisOrNull != null ? monthTotalMinorIncludingThisOrNull
                         : Long.valueOf(Math.max(event.amountMinor(), 0L)));
         String monthPeriodKey = !declaresMonthCap ? null
+                : InvariantVerifier.monthPeriodKey(ActaCanonical.toNotarySecond(notaryTimestamp),
+                        mandateOrNull.capTimeZone());
+        // Run 4 (N6): recorded only when the per-counterparty cap is declared, so N7/N5/N1 v5 bytes are unchanged.
+        boolean declaresCounterpartyCap = mandateOrNull != null && mandateOrNull.declaresCounterpartyCap();
+        Long counterpartyPeriodTotal = !declaresCounterpartyCap ? null
+                : (counterpartyPeriodTotalMinorIncludingThisOrNull != null ? counterpartyPeriodTotalMinorIncludingThisOrNull
+                        : Long.valueOf(Math.max(event.amountMinor(), 0L)));
+        String counterpartyPeriodKey = !(declaresCounterpartyCap && mandateOrNull.declaresCounterpartyCalendarPeriod())
+                ? null
                 : InvariantVerifier.monthPeriodKey(ActaCanonical.toNotarySecond(notaryTimestamp),
                         mandateOrNull.capTimeZone());
 
@@ -205,7 +244,7 @@ public final class ActaBuilder {
                 InvariantVerifier.noOverdraft(ledgerEffect.debitPostBalanceMinor(), ledgerEffect.creditPostBalanceMinor()),
                 InvariantVerifier.mandateRespected(mandateOrNull, event, cumulativeDayTotalMinorIncludingThis,
                         notarySecond, maxTimestampSkewSeconds, ledgerEffect, rollingWindowTotal, rollingWindowCount,
-                        monthTotal),
+                        monthTotal, counterpartyPeriodTotal),
                 InvariantVerifier.approvalPresentWhenRequired(mandateOrNull, event, approvalOrNull, approvalFirstUse,
                         notarySecond, Boolean.TRUE.equals(counterpartyNewUnderMandate)),
                 railMatch,
@@ -228,7 +267,7 @@ public final class ActaBuilder {
         String facts = ActaCanonical.canonicalFacts(actaId, notarySecond, railSecond, mandateForFacts,
                 event, railOrNull, approvalOrNull, cumulativeDayTotalMinorIncludingThis, ledgerEffect,
                 maxTimestampSkewSeconds, attributes, counterpartyNewUnderMandate, rollingWindowTotal,
-                rollingWindowCount, monthTotal, monthPeriodKey);
+                rollingWindowCount, monthTotal, monthPeriodKey, counterpartyPeriodTotal, counterpartyPeriodKey);
         String coreHash = ActaCanonical.coreHash(facts);
 
         // PRIVACY-DESIGN change A2: the sealed hash commits to the DIGEST of the verdicts, not their text.
@@ -242,7 +281,8 @@ public final class ActaBuilder {
                 Base64.getEncoder().encodeToString(signature), signer.publicKeyBase64(), evidenceGrade, chainSeq,
                 actaFormatVersion, approvalFirstUse, railTransactionFirstUse,
                 actaSalt, evidenceSource, null, clientActionRefOrNull, counterpartyNewUnderMandate,
-                rollingWindowTotal, rollingWindowCount, monthTotal, monthPeriodKey);
+                rollingWindowTotal, rollingWindowCount, monthTotal, monthPeriodKey, counterpartyPeriodTotal,
+                counterpartyPeriodKey);
     }
 
     private static MandateSnapshot absentMandateSnapshot(ActionEventCore event) {

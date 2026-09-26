@@ -20,8 +20,30 @@
     "rollingWindowMaxMinor": ["rollingWindowSeconds"],
     "rollingWindowMaxCount": ["rollingWindowSeconds"],
     "perMonthMaxMinor": ["capTimeZone"],
-    "capTimeZone": ["perMonthMaxMinor"]
+    "perCounterpartyMaxMinor": ["perCounterpartyPeriod"],
+    "perCounterpartyPeriod": ["perCounterpartyMaxMinor"],
+    "perCounterpartyRollingSeconds": ["perCounterpartyPeriod"]
   },
+  "allOf": [
+    {
+      "$comment": "Four-controls Run 4: capTimeZone serves a month cap (N1) or a CALENDAR_MONTH per-counterparty cap (N6); alone it is refused (MANDATE_CAP_TIMEZONE_INVALID).",
+      "if": { "required": ["capTimeZone"] },
+      "then": { "anyOf": [
+        { "required": ["perMonthMaxMinor"] },
+        { "required": ["perCounterpartyPeriod"], "properties": { "perCounterpartyPeriod": { "const": "CALENDAR_MONTH" } } }
+      ] }
+    },
+    {
+      "$comment": "Four-controls N6: CALENDAR_MONTH needs capTimeZone and no rolling seconds (MandateRegistry refuses otherwise with MANDATE_COUNTERPARTY_CAP_INVALID).",
+      "if": { "required": ["perCounterpartyPeriod"], "properties": { "perCounterpartyPeriod": { "const": "CALENDAR_MONTH" } } },
+      "then": { "required": ["capTimeZone"], "properties": { "perCounterpartyRollingSeconds": false } }
+    },
+    {
+      "$comment": "Four-controls N6: ROLLING needs perCounterpartyRollingSeconds.",
+      "if": { "required": ["perCounterpartyPeriod"], "properties": { "perCounterpartyPeriod": { "const": "ROLLING" } } },
+      "then": { "required": ["perCounterpartyRollingSeconds"] }
+    }
+  ],
   "if": { "required": ["rollingWindowSeconds"] },
   "then": {
     "$comment": "Four-controls N5: a rolling window needs at least one cap (MandateRegistry refuses it otherwise with MANDATE_ROLLING_WINDOW_INVALID).",
@@ -53,7 +75,23 @@
     "capTimeZone": {
       "type": "string",
       "minLength": 1,
-      "description": "Four-controls N1 (2026-09-25). OPTIONAL, required with perMonthMaxMinor. A time-zone id java.time.ZoneId accepts (for example America/Argentina/Buenos_Aires or UTC); the calendar month of each action is read in this zone."
+      "description": "Four-controls N1 (2026-09-25), shared with N6 since Run 4. OPTIONAL, required with perMonthMaxMinor and with perCounterpartyPeriod CALENDAR_MONTH; alone it is refused. A time-zone id java.time.ZoneId accepts (for example America/Argentina/Buenos_Aires or UTC); the calendar month of each action is read in this zone."
+    },
+    "perCounterpartyMaxMinor": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Four-controls N6 tope acumulado por destinatario (2026-09-25). OPTIONAL. Cap on the sum of the positive amounts (minor units, per currency) witnessed for this principal, mandate id and the same normalised counterparty over perCounterpartyPeriod, including the current action. Needs perCounterpartyPeriod; a malformed combination is refused at registration with MANDATE_COUNTERPARTY_CAP_INVALID. A breach is recorded as MANDATE_RESPECTED FAIL PER_COUNTERPARTY_MAX_EXCEEDED, never blocked."
+    },
+    "perCounterpartyPeriod": {
+      "type": "string",
+      "enum": ["CALENDAR_MONTH", "ROLLING"],
+      "description": "Four-controls N6 (2026-09-25). Required with perCounterpartyMaxMinor: the mandate says explicitly whether the period is the calendar month (read in capTimeZone, which is then required) or a rolling window of perCounterpartyRollingSeconds."
+    },
+    "perCounterpartyRollingSeconds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2678400,
+      "description": "Four-controls N6 (2026-09-25). Required iff perCounterpartyPeriod is ROLLING: the window length in seconds of notary receive time (lower edge exclusive), at most 31 days."
     },
     "newCounterpartyRequiresApproval": {
       "type": "boolean",

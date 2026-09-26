@@ -53,7 +53,21 @@ public record MandateSnapshot(
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
         Long perMonthMaxMinor,
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-        String capTimeZone) {
+        String capTimeZone,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Long perCounterpartyMaxMinor,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        String perCounterpartyPeriod,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Long perCounterpartyRollingSeconds) {
+
+    /** N6 period value (four-controls Run 4, dec-189, 2026-09-25): the calendar month of the notary receive
+     *  time, read in {@code capTimeZone}. */
+    public static final String PER_COUNTERPARTY_PERIOD_CALENDAR_MONTH = "CALENDAR_MONTH";
+
+    /** N6 period value (four-controls Run 4): a rolling window of {@code perCounterpartyRollingSeconds} of
+     *  notary receive time, lower edge exclusive (the N5 convention). */
+    public static final String PER_COUNTERPARTY_PERIOD_ROLLING = "ROLLING";
 
     /** N7 "destinatario nuevo" (four-controls Run 1, dec-189, 2026-09-25): {@code true} means a first
      *  payment to a counterparty never seen under this mandate needs a human approval. {@code false} and
@@ -73,6 +87,20 @@ public record MandateSnapshot(
         this(mandateId, version, principalId, perTransactionMaxMinor, perDayMaxMinor, allowedCurrencies,
                 counterpartyAllowList, counterpartyDenyList, approvalRequiredThresholdMinor, approverAllowList,
                 validFrom, validUntil, null);
+    }
+
+    /** Arity of four-controls Run 3 (N7 + N5 + N1, 2026-09-25): declares no per-counterparty cap (N6 off). */
+    public MandateSnapshot(String mandateId, int version, String principalId, long perTransactionMaxMinor,
+                           long perDayMaxMinor, Set<String> allowedCurrencies, Set<String> counterpartyAllowList,
+                           Set<String> counterpartyDenyList, Long approvalRequiredThresholdMinor,
+                           Set<String> approverAllowList, Instant validFrom, Instant validUntil,
+                           Boolean newCounterpartyRequiresApproval, Long rollingWindowSeconds,
+                           Long rollingWindowMaxMinor, Integer rollingWindowMaxCount, Long perMonthMaxMinor,
+                           String capTimeZone) {
+        this(mandateId, version, principalId, perTransactionMaxMinor, perDayMaxMinor, allowedCurrencies,
+                counterpartyAllowList, counterpartyDenyList, approvalRequiredThresholdMinor, approverAllowList,
+                validFrom, validUntil, newCounterpartyRequiresApproval, rollingWindowSeconds, rollingWindowMaxMinor,
+                rollingWindowMaxCount, perMonthMaxMinor, capTimeZone, null, null, null);
     }
 
     /** Arity of four-controls Run 2 (N7 + N5, 2026-09-25): declares no calendar-month cap (N1 off). */
@@ -104,7 +132,8 @@ public record MandateSnapshot(
      *  ({@code newCounterpartyRequiresApproval}, Run 1) or N5 (any rolling-window field, Run 2). Not a
      *  JSON property (not a bean-style name). */
     public boolean declaresAnyControl() {
-        return newCounterpartyRequiresApproval != null || declaresRollingWindow() || declaresMonthCap();
+        return newCounterpartyRequiresApproval != null || declaresRollingWindow() || declaresMonthCap()
+                || declaresCounterpartyCap();
     }
 
     /** N5 "tope movil de velocidad" (four-controls Run 2, dec-189, 2026-09-25): {@code true} iff any of
@@ -117,12 +146,30 @@ public record MandateSnapshot(
     }
 
     /** N1 "tope por periodo", calendar month only (four-controls Run 3, dec-189, 2026-09-25): {@code true} iff
-     *  {@code perMonthMaxMinor} or {@code capTimeZone} is set. Registration ({@code MandateRegistry}) refuses
+     *  {@code perMonthMaxMinor} is set, or {@code capTimeZone} is set without an N6 per-counterparty cap (since
+     *  Run 4 a zone may also serve a {@code CALENDAR_MONTH} per-counterparty cap on its own; before Run 4 the
+     *  rule was "either field set", and it still is for every snapshot that declares no N6 cap). Registration ({@code MandateRegistry}) refuses
      *  every combination except "a positive month cap plus a {@code ZoneId}-parseable zone", so on a
      *  registered mandate this means the month cap is on. The month is the calendar month of the notary
      *  receive time in {@code capTimeZone}. A breach is RECORDED as MANDATE_RESPECTED FAIL
      *  PER_MONTH_MAX_EXCEEDED, never blocked. Not a JSON property. */
     public boolean declaresMonthCap() {
-        return perMonthMaxMinor != null || capTimeZone != null;
+        return perMonthMaxMinor != null || (capTimeZone != null && !declaresCounterpartyCap());
+    }
+
+    /** N6 "tope acumulado por destinatario" (four-controls Run 4, dec-189, 2026-09-25): {@code true} iff any of
+     *  {@code perCounterpartyMaxMinor}, {@code perCounterpartyPeriod}, {@code perCounterpartyRollingSeconds} is
+     *  set. Registration ({@code MandateRegistry}) refuses every combination except "a positive cap plus an
+     *  explicit period: CALENDAR_MONTH with a parseable capTimeZone, or ROLLING with 1..31 days of seconds", so
+     *  on a registered mandate this means the per-counterparty cap is on. A breach is RECORDED as
+     *  MANDATE_RESPECTED FAIL PER_COUNTERPARTY_MAX_EXCEEDED, never blocked. Not a JSON property. */
+    public boolean declaresCounterpartyCap() {
+        return perCounterpartyMaxMinor != null || perCounterpartyPeriod != null || perCounterpartyRollingSeconds != null;
+    }
+
+    /** N6: {@code true} iff the declared per-counterparty period is {@code CALENDAR_MONTH} (the acta then also
+     *  records {@code counterpartyPeriodKey}). Not a JSON property. */
+    public boolean declaresCounterpartyCalendarPeriod() {
+        return PER_COUNTERPARTY_PERIOD_CALENDAR_MONTH.equals(perCounterpartyPeriod);
     }
 }

@@ -150,7 +150,7 @@ public final class ActaOfflineVerifier {
                 mandateOrNull, record.event(), record.cumulativeDayTotalMinorIncludingThis(),
                 record.notaryTimestamp(), record.maxTimestampSkewSeconds(), record.ledgerEffect(),
                 record.rollingWindowTotalMinorIncludingThis(), record.rollingWindowCountIncludingThis(),
-                record.monthTotalMinorIncludingThis());
+                record.monthTotalMinorIncludingThis(), record.counterpartyPeriodTotalMinorIncludingThis());
         Verdict approvalValid = InvariantVerifier.approvalPresentWhenRequired(
                 record.mandateSnapshot(), record.event(), record.approvalOrNull(), record.approvalFirstUse(),
                 record.notaryTimestamp(), Boolean.TRUE.equals(record.counterpartyNewUnderMandate()));

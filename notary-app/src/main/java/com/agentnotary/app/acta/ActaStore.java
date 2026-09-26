@@ -121,6 +121,16 @@ public final class ActaStore {
      *  zone with a daylight-saving change can last 31 days plus an hour, so 31 days is not enough for N1.
      *  Keeping one day more does not change any N5 sum, which filters by its own window. */
     static final long WITNESS_ENTRY_RETENTION_SECONDS = 32L * 86_400L;
+
+    /** N6 "tope acumulado por destinatario" (four-controls Run 4, dec-189): the same
+     *  {@code [receivedAtEpochSecond, amountMinor]} entries as {@link #rollingWindowEntries}, but one bucket
+     *  per (normalised principal, mandate id across versions, currency, NORMALISED COUNTERPARTY). Kept for
+     *  every known-mandate positive-amount action, pass or fail, whether or not the mandate declares N6, so a
+     *  cap switched on by amendment sees the earlier versions' actions. Same retention
+     *  ({@link #WITNESS_ENTRY_RETENTION_SECONDS}), evicted on the next ingest to the same bucket (a bucket that
+     *  is never paid again keeps its last entries until a restart). IN MEMORY: a restart empties it (under-counts,
+     *  the unsafe direction). See README Limits. */
+    private final Map<String, java.util.ArrayDeque<long[]>> counterpartyCapEntries = new ConcurrentHashMap<>();
     /** Approval ids already witnessed -> the acta that first used them (AV-2 single use). The key is
      *  SCOPED PER PRINCIPAL since 2026-09-17 20:25 (open item O5) - see {@link #approvalNamespaceKey}. */
     private final Map<String, String> approvalIdFirstUsedBy = new ConcurrentHashMap<>();
@@ -279,6 +289,14 @@ public final class ActaStore {
             }
         }
         return total;
+    }
+
+    /** N6 bucket key: the N5 key plus the normalised counterparty, length-prefixed so no two distinct
+     *  quadruples share a key. Package-visible so a test can fire it both ways directly. */
+    static String counterpartyCapBucketKey(String principalId, String mandateId, String currency,
+                                           String counterpartyId) {
+        return rollingBucketKey(principalId, mandateId, currency)
+                + ActaCanonical.encodeField(InvariantVerifier.normalizeId(counterpartyId));
     }
 
     /** The per-day cadence bucket key (MR-9 / MR-10): one bucket per normalised principal, per mandate,
@@ -671,6 +689,35 @@ public final class ActaStore {
             }
         }
 
+        // N6 (four-controls Run 4): the per-counterparty total over the declared period, including this action,
+        // BEFORE the verdict. Same notary clock and saturating sums as N5 (ROLLING) or N1 (CALENDAR_MONTH).
+        Long counterpartyPeriodTotal = null;
+        if (mandateOrNull != null) {
+            java.util.ArrayDeque<long[]> cpEntries = counterpartyCapEntries.computeIfAbsent(
+                    counterpartyCapBucketKey(mandateOrNull.principalId(), mandateOrNull.mandateId(), event.currency(),
+                            event.counterpartyId()),
+                    key -> new java.util.ArrayDeque<>());
+            long nowSecond = receivedAt.getEpochSecond();
+            long evictAtOrBefore = nowSecond - WITNESS_ENTRY_RETENTION_SECONDS;
+            while (!cpEntries.isEmpty() && cpEntries.peekFirst()[0] <= evictAtOrBefore) {
+                cpEntries.pollFirst();
+            }
+            if (event.amountMinor() > 0) {
+                cpEntries.addLast(new long[] {nowSecond, event.amountMinor()});
+            }
+            if (mandateOrNull.perCounterpartyMaxMinor() != null) {
+                if (com.agentnotary.core.model.MandateSnapshot.PER_COUNTERPARTY_PERIOD_ROLLING.equals(
+                        mandateOrNull.perCounterpartyPeriod()) && mandateOrNull.perCounterpartyRollingSeconds() != null) {
+                    counterpartyPeriodTotal = rollingWindowSums(cpEntries, nowSecond,
+                            mandateOrNull.perCounterpartyRollingSeconds())[0];
+                } else if (com.agentnotary.core.model.MandateSnapshot.PER_COUNTERPARTY_PERIOD_CALENDAR_MONTH.equals(
+                        mandateOrNull.perCounterpartyPeriod()) && mandateOrNull.capTimeZone() != null) {
+                    counterpartyPeriodTotal = monthTotal(cpEntries, nowSecond,
+                            java.time.ZoneId.of(mandateOrNull.capTimeZone()));
+                }
+            }
+        }
+
         // N7 (four-controls Run 1): read the seen-registry BEFORE building. The observation is only
         // recorded (and only moves the acta to v5) when the mandate declares the control.
         String counterpartySeenKey = mandateOrNull == null ? null
@@ -692,7 +739,8 @@ public final class ActaStore {
                 // intent it is supposed to corroborate. No rail adapter exists yet, so nothing here can
                 // produce NOTARY_FETCHED - stated in the README rather than implied by a constant.
                 ActaCanonical.EVIDENCE_SOURCE_CLIENT_SUPPLIED,
-                clientActionRef, counterpartyNewUnderMandate, rollingWindowTotal, rollingWindowCount, monthTotal);
+                clientActionRef, counterpartyNewUnderMandate, rollingWindowTotal, rollingWindowCount, monthTotal,
+                counterpartyPeriodTotal);
 
         // Register the ids as witnessed AFTER building, so this acta itself is the first user, and every
         // LATER one carrying the same id is refused. Registration happens whether or not this acta

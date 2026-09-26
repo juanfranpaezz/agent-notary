@@ -36,7 +36,13 @@ public record MandateRequest(
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
         Long perMonthMaxMinor,
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-        String capTimeZone) {
+        String capTimeZone,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Long perCounterpartyMaxMinor,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        String perCounterpartyPeriod,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Long perCounterpartyRollingSeconds) {
 
     /** Arity before the four controls (2026-09-25): declares no control ({@code null} = N7 off). */
     public MandateRequest(String principalId, String agentId, Instant validFrom, Instant validUntil,
@@ -47,6 +53,20 @@ public record MandateRequest(
         this(principalId, agentId, validFrom, validUntil, perTransactionMaxMinor, perDayMaxMinor,
                 allowedCurrencies, counterpartyAllowList, counterpartyDenyList, approvalRequiredThresholdMinor,
                 approverAllowList, openingBalanceMinor, null);
+    }
+
+    /** Arity of four-controls Run 3 (N7 + N5 + N1, 2026-09-25): declares no per-counterparty cap (N6 off). */
+    public MandateRequest(String principalId, String agentId, Instant validFrom, Instant validUntil,
+                          long perTransactionMaxMinor, long perDayMaxMinor, Set<String> allowedCurrencies,
+                          Set<String> counterpartyAllowList, Set<String> counterpartyDenyList,
+                          Long approvalRequiredThresholdMinor, Set<String> approverAllowList,
+                          long openingBalanceMinor, Boolean newCounterpartyRequiresApproval,
+                          Long rollingWindowSeconds, Long rollingWindowMaxMinor, Integer rollingWindowMaxCount,
+                          Long perMonthMaxMinor, String capTimeZone) {
+        this(principalId, agentId, validFrom, validUntil, perTransactionMaxMinor, perDayMaxMinor,
+                allowedCurrencies, counterpartyAllowList, counterpartyDenyList, approvalRequiredThresholdMinor,
+                approverAllowList, openingBalanceMinor, newCounterpartyRequiresApproval, rollingWindowSeconds,
+                rollingWindowMaxMinor, rollingWindowMaxCount, perMonthMaxMinor, capTimeZone, null, null, null);
     }
 
     /** Arity of four-controls Run 2 (N7 + N5, 2026-09-25): declares no calendar-month cap (N1 off). */

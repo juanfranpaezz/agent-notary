@@ -88,7 +88,11 @@ public record ActaRecord(
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
         Long monthTotalMinorIncludingThis,
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-        String monthPeriodKey) {
+        String monthPeriodKey,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Long counterpartyPeriodTotalMinorIncludingThis,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        String counterpartyPeriodKey) {
 
     /** Arity before the four controls (2026-09-25): an {@code agent-notary-acta/v4} record, which
      *  carries no control observation. {@code counterpartyNewUnderMandate} (N7, v5 only) is the
@@ -129,6 +133,32 @@ public record ActaRecord(
                 previousHash, coreHash, hash, signatureAlgorithm, signatureBase64, notaryPublicKeyBase64,
                 evidenceGrade, chainSeq, actaFormatVersion, approvalFirstUse, railTransactionFirstUse, actaSalt,
                 evidenceSource, bodyErasedAt, clientActionRefOrNull, counterpartyNewUnderMandate, null, null);
+    }
+
+    /** Arity of four-controls Run 3 (N7 + N5 + N1 observations, 2026-09-25): carries no N6 observation.
+     *  {@code counterpartyPeriodTotalMinorIncludingThis} (N6, Run 4, v5 only) is the notary's own saturating
+     *  sum of the positive-amount actions it witnessed for the same principal, mandate id, currency and
+     *  normalised counterparty over the mandate's declared period, including this one;
+     *  {@code counterpartyPeriodKey} is that calendar month as {@code yyyy-MM@zone} (CALENDAR_MONTH only,
+     *  {@code null} for ROLLING). Inside the signed v5 facts tail when the snapshot declares the N6 cap;
+     *  {@code null} and omitted from the JSON otherwise. */
+    public ActaRecord(String actaId, Instant notaryTimestamp, Instant railTimestampOrNull,
+                      MandateSnapshot mandateSnapshot, ActionEventCore event, RailConfirmation railConfirmationOrNull,
+                      HumanApproval approvalOrNull, long cumulativeDayTotalMinorIncludingThis, LedgerEffect ledgerEffect,
+                      long maxTimestampSkewSeconds, List<Verdict> verdicts, String previousHash, String coreHash,
+                      String hash, String signatureAlgorithm, String signatureBase64, String notaryPublicKeyBase64,
+                      String evidenceGrade, long chainSeq, String actaFormatVersion, boolean approvalFirstUse,
+                      boolean railTransactionFirstUse, String actaSalt, String evidenceSource, Instant bodyErasedAt,
+                      String clientActionRefOrNull, Boolean counterpartyNewUnderMandate,
+                      Long rollingWindowTotalMinorIncludingThis, Integer rollingWindowCountIncludingThis,
+                      Long monthTotalMinorIncludingThis, String monthPeriodKey) {
+        this(actaId, notaryTimestamp, railTimestampOrNull, mandateSnapshot, event, railConfirmationOrNull,
+                approvalOrNull, cumulativeDayTotalMinorIncludingThis, ledgerEffect, maxTimestampSkewSeconds, verdicts,
+                previousHash, coreHash, hash, signatureAlgorithm, signatureBase64, notaryPublicKeyBase64,
+                evidenceGrade, chainSeq, actaFormatVersion, approvalFirstUse, railTransactionFirstUse, actaSalt,
+                evidenceSource, bodyErasedAt, clientActionRefOrNull, counterpartyNewUnderMandate,
+                rollingWindowTotalMinorIncludingThis, rollingWindowCountIncludingThis, monthTotalMinorIncludingThis,
+                monthPeriodKey, null, null);
     }
 
     /** Arity of four-controls Run 2 (N7 + N5 observations, 2026-09-25): carries no N1 observation.

@@ -127,6 +127,65 @@ public final class MandateRegistry {
      * {@link java.time.ZoneId#of} ({@link #MANDATE_CAP_TIMEZONE_INVALID}), and the cap must be positive
      * ({@link #MANDATE_PER_MONTH_MAX_INVALID}).
      */
+    /** Registration refusal code for a malformed N6 per-counterparty cap (four-controls Run 4, dec-189): a cap
+     *  at or below zero or without a period; a period or rolling seconds without a cap; a period other than
+     *  CALENDAR_MONTH / ROLLING; CALENDAR_MONTH without a parseable capTimeZone or with rolling seconds;
+     *  ROLLING without seconds, or with seconds at or below zero or above {@link #ROLLING_WINDOW_MAX_SECONDS}.
+     *  Input validation of the mandate, NOT a refusal of any payment: witness mode is untouched. */
+    public static final String MANDATE_COUNTERPARTY_CAP_INVALID = "MANDATE_COUNTERPARTY_CAP_INVALID";
+
+    /**
+     * N6 registration check (four-controls Run 4). All three N6 fields absent = control off. Otherwise the cap
+     * must be positive and the period explicit (the paper: the mandate says whether the period is calendar or
+     * rolling), each malformation refused with {@link #MANDATE_COUNTERPARTY_CAP_INVALID}.
+     */
+    static void requireValidCounterpartyCap(MandateRequest request) {
+        Long maxMinor = request.perCounterpartyMaxMinor();
+        String period = request.perCounterpartyPeriod();
+        Long seconds = request.perCounterpartyRollingSeconds();
+        if (maxMinor == null && period == null && seconds == null) {
+            return;
+        }
+        String problem = null;
+        if (maxMinor == null) {
+            problem = "perCounterpartyPeriod or perCounterpartyRollingSeconds is set but perCounterpartyMaxMinor is "
+                    + "absent";
+        } else if (maxMinor <= 0) {
+            problem = "perCounterpartyMaxMinor must be positive (got " + maxMinor + ")";
+        } else if (period == null) {
+            problem = "perCounterpartyPeriod is absent; the mandate must say explicitly whether the period is "
+                    + com.agentnotary.core.model.MandateSnapshot.PER_COUNTERPARTY_PERIOD_CALENDAR_MONTH + " or " + com.agentnotary.core.model.MandateSnapshot.PER_COUNTERPARTY_PERIOD_ROLLING;
+        } else if (com.agentnotary.core.model.MandateSnapshot.PER_COUNTERPARTY_PERIOD_CALENDAR_MONTH.equals(period)) {
+            if (seconds != null) {
+                problem = "perCounterpartyRollingSeconds is set but perCounterpartyPeriod is CALENDAR_MONTH";
+            } else if (request.capTimeZone() == null) {
+                problem = "perCounterpartyPeriod CALENDAR_MONTH needs capTimeZone (the zone the month is read in)";
+            } else {
+                try {
+                    java.time.ZoneId.of(request.capTimeZone());
+                } catch (java.time.DateTimeException e) {
+                    problem = "capTimeZone is not a time-zone id java.time.ZoneId accepts (for example "
+                            + "America/Argentina/Buenos_Aires or UTC)";
+                }
+            }
+        } else if (com.agentnotary.core.model.MandateSnapshot.PER_COUNTERPARTY_PERIOD_ROLLING.equals(period)) {
+            if (seconds == null) {
+                problem = "perCounterpartyPeriod ROLLING needs perCounterpartyRollingSeconds";
+            } else if (seconds <= 0) {
+                problem = "perCounterpartyRollingSeconds must be positive (got " + seconds + ")";
+            } else if (seconds > ROLLING_WINDOW_MAX_SECONDS) {
+                problem = "perCounterpartyRollingSeconds " + seconds + " exceeds the maximum "
+                        + ROLLING_WINDOW_MAX_SECONDS + " (31 days)";
+            }
+        } else {
+            problem = "perCounterpartyPeriod must be CALENDAR_MONTH or ROLLING (got " + period + ")";
+        }
+        if (problem != null) {
+            throw new IllegalArgumentException(MANDATE_COUNTERPARTY_CAP_INVALID + ": " + problem
+                    + ". Nothing was registered.");
+        }
+    }
+
     static void requireValidMonthCap(MandateRequest request) {
         Long maxMinor = request.perMonthMaxMinor();
         String zone = request.capTimeZone();
@@ -145,6 +204,9 @@ public final class MandateRegistry {
                     + "Nothing was registered.");
         }
         if (maxMinor == null) {
+            if (com.agentnotary.core.model.MandateSnapshot.PER_COUNTERPARTY_PERIOD_CALENDAR_MONTH.equals(request.perCounterpartyPeriod())) {
+                return;   // Run 4: the zone serves a CALENDAR_MONTH per-counterparty cap (N6) on its own
+            }
             throw new IllegalArgumentException(MANDATE_CAP_TIMEZONE_INVALID + ": capTimeZone is set but "
                     + "perMonthMaxMinor is absent; a zone without a calendar cap does nothing. Nothing was registered.");
         }
@@ -159,6 +221,7 @@ public final class MandateRegistry {
      *  registration instant". */
     public synchronized Mandate register(MandateRequest request) {
         requireValidRollingWindow(request);
+        requireValidCounterpartyCap(request);
         requireValidMonthCap(request);
         String mandateId = newOpaqueId();
         Instant registeredAt = Instant.now();
@@ -169,7 +232,8 @@ public final class MandateRegistry {
                 copyOf(request.counterpartyDenyList()), request.approvalRequiredThresholdMinor(),
                 copyOf(request.approverAllowList()), request.openingBalanceMinor(), registeredAt, request.newCounterpartyRequiresApproval(),
                 request.rollingWindowSeconds(), request.rollingWindowMaxMinor(), request.rollingWindowMaxCount(),
-                request.perMonthMaxMinor(), request.capTimeZone());
+                request.perMonthMaxMinor(), request.capTimeZone(), request.perCounterpartyMaxMinor(),
+                request.perCounterpartyPeriod(), request.perCounterpartyRollingSeconds());
         versionsById.put(mandateId, new CopyOnWriteArrayList<>(List.of(mandate)));
         return mandate;
     }
@@ -189,6 +253,7 @@ public final class MandateRegistry {
             throw new NoSuchElementException("No mandate registered with id " + mandateId);
         }
         requireValidRollingWindow(request);
+        requireValidCounterpartyCap(request);
         requireValidMonthCap(request);
         int previousIndex = versions.size() - 1;
         Mandate previous = versions.get(previousIndex);
@@ -211,7 +276,8 @@ public final class MandateRegistry {
                 previous.approvalRequiredThresholdMinor(), previous.approverAllowList(),
                 previous.openingBalanceMinor(), previous.createdAt(), previous.newCounterpartyRequiresApproval(),
                 previous.rollingWindowSeconds(), previous.rollingWindowMaxMinor(), previous.rollingWindowMaxCount(),
-                previous.perMonthMaxMinor(), previous.capTimeZone());
+                previous.perMonthMaxMinor(), previous.capTimeZone(), previous.perCounterpartyMaxMinor(),
+                previous.perCounterpartyPeriod(), previous.perCounterpartyRollingSeconds());
         versions.set(previousIndex, closedPrevious);
 
         Mandate next = new Mandate(mandateId, previous.version() + 1, previous.version(), request.principalId(),
@@ -221,7 +287,8 @@ public final class MandateRegistry {
                 request.approvalRequiredThresholdMinor(), copyOf(request.approverAllowList()),
                 request.openingBalanceMinor(), amendedAt, request.newCounterpartyRequiresApproval(),
                 request.rollingWindowSeconds(), request.rollingWindowMaxMinor(), request.rollingWindowMaxCount(),
-                request.perMonthMaxMinor(), request.capTimeZone());
+                request.perMonthMaxMinor(), request.capTimeZone(), request.perCounterpartyMaxMinor(),
+                request.perCounterpartyPeriod(), request.perCounterpartyRollingSeconds());
         versions.add(next);
         return next;
     }

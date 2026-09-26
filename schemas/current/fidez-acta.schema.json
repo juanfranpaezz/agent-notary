@@ -55,6 +55,16 @@
       "pattern": "^[0-9]{4}-[0-9]{2}@.+$",
       "description": "Four-controls N1 (2026-09-25), agent-notary-acta/v5 only, paired with monthTotalMinorIncludingThis: the calendar month of the notary receive time in capTimeZone, '@', the declared zone (for example 2026-09@America/Argentina/Buenos_Aires)."
     },
+    "counterpartyPeriodTotalMinorIncludingThis": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Four-controls N6 (2026-09-25), agent-notary-acta/v5 only, present iff the mandate snapshot declares a per-counterparty cap, inside the signed facts tail: the notary's own saturating sum of the positive amounts it witnessed for this principal, mandate id, currency and normalised counterparty over the declared period (calendar month in capTimeZone, or the rolling window), including this action. Absent on v4 actas."
+    },
+    "counterpartyPeriodKey": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}@.+$",
+      "description": "Four-controls N6 (2026-09-25), agent-notary-acta/v5 only, present iff the per-counterparty period is CALENDAR_MONTH: the calendar month of the notary receive time in capTimeZone, '@', the declared zone."
+    },
     "counterpartyNewUnderMandate": {
       "type": "boolean",
       "description": "Four-controls N7 (2026-09-25), agent-notary-acta/v5 only, inside the signed facts tail: the notary's own observation that no earlier acta for this mandate id and principal naming this counterparty passed both MANDATE_RESPECTED and APPROVAL_VALID. Absent on v4 actas."
@@ -208,13 +218,18 @@
           "rollingWindowCountIncludingThis": false,
           "monthTotalMinorIncludingThis": false,
           "monthPeriodKey": false,
+          "counterpartyPeriodTotalMinorIncludingThis": false,
+          "counterpartyPeriodKey": false,
           "mandateSnapshot": { "properties": {
             "newCounterpartyRequiresApproval": false,
             "rollingWindowSeconds": false,
             "rollingWindowMaxMinor": false,
             "rollingWindowMaxCount": false,
             "perMonthMaxMinor": false,
-            "capTimeZone": false
+            "capTimeZone": false,
+            "perCounterpartyMaxMinor": false,
+            "perCounterpartyPeriod": false,
+            "perCounterpartyRollingSeconds": false
           } }
         }
       }
@@ -230,13 +245,15 @@
         "anyOf": [
           { "required": ["counterpartyNewUnderMandate"] },
           { "required": ["rollingWindowTotalMinorIncludingThis", "rollingWindowCountIncludingThis"] },
-          { "required": ["monthTotalMinorIncludingThis", "monthPeriodKey"] }
+          { "required": ["monthTotalMinorIncludingThis", "monthPeriodKey"] },
+          { "required": ["counterpartyPeriodTotalMinorIncludingThis"] }
         ],
         "dependentRequired": {
           "rollingWindowTotalMinorIncludingThis": ["rollingWindowCountIncludingThis"],
           "rollingWindowCountIncludingThis": ["rollingWindowTotalMinorIncludingThis"],
           "monthTotalMinorIncludingThis": ["monthPeriodKey"],
-          "monthPeriodKey": ["monthTotalMinorIncludingThis"]
+          "monthPeriodKey": ["monthTotalMinorIncludingThis"],
+          "counterpartyPeriodKey": ["counterpartyPeriodTotalMinorIncludingThis"]
         },
         "allOf": [
           {
@@ -260,10 +277,28 @@
             "$comment": "Four-controls Run 3 (N1): both month observations iff the snapshot declares the month cap (perMonthMaxMinor with capTimeZone).",
             "if": { "required": ["monthTotalMinorIncludingThis"] },
             "then": { "properties": { "mandateSnapshot": { "required": ["perMonthMaxMinor", "capTimeZone"] } } },
+            "else": { "properties": { "mandateSnapshot": {
+              "properties": { "perMonthMaxMinor": false },
+              "$comment": "Run 4: without a month cap, capTimeZone is allowed only as the zone of a CALENDAR_MONTH per-counterparty cap (N6).",
+              "if": { "required": ["capTimeZone"] },
+              "then": { "required": ["perCounterpartyPeriod"], "properties": { "perCounterpartyPeriod": { "const": "CALENDAR_MONTH" } } }
+            } } }
+          },
+          {
+            "$comment": "Four-controls Run 4 (N6): the per-counterparty total iff the snapshot declares the per-counterparty cap.",
+            "if": { "required": ["counterpartyPeriodTotalMinorIncludingThis"] },
+            "then": { "properties": { "mandateSnapshot": { "required": ["perCounterpartyMaxMinor", "perCounterpartyPeriod"] } } },
             "else": { "properties": { "mandateSnapshot": { "properties": {
-              "perMonthMaxMinor": false,
-              "capTimeZone": false
+              "perCounterpartyMaxMinor": false,
+              "perCounterpartyPeriod": false,
+              "perCounterpartyRollingSeconds": false
             } } } }
+          },
+          {
+            "$comment": "Four-controls Run 4 (N6): counterpartyPeriodKey iff the declared per-counterparty period is CALENDAR_MONTH.",
+            "if": { "required": ["mandateSnapshot"], "properties": { "mandateSnapshot": { "required": ["perCounterpartyPeriod"], "properties": { "perCounterpartyPeriod": { "const": "CALENDAR_MONTH" } } } } },
+            "then": { "required": ["counterpartyPeriodKey"] },
+            "else": { "properties": { "counterpartyPeriodKey": false } }
           }
         ]
       }

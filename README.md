@@ -17,7 +17,7 @@ the ledger; the result is signed and chained into an **acta** — a portable, of
 1. **Mandate registration** (`mandate` package) — register a mandate (principal, agent, validity
    window, per-transaction and per-day limits, allowed currencies, counterparty allow/deny lists, an
    optional approval threshold, the optional new-counterparty rule N7, the optional rolling
-   velocity window N5 and the optional calendar-month cap N1, all described below). Mandates are immutable; amending one creates a new linked version.
+   velocity window N5, the optional calendar-month cap N1 and the optional per-counterparty cap N6, all described below). Mandates are immutable; amending one creates a new linked version.
 2. **Action ingest** (`ingest` package) — submit an action event after the fact (witness mode only:
    this never blocks a payment, it only records and judges it).
 3. **Double-entry ledger** (`ledger` package) — every witnessed action posts a debit and a credit in
@@ -424,7 +424,8 @@ whose budget is USD 100,000. N1 is that monthly budget. It is built for the cale
   `"capTimeZone"` (a time-zone id that `java.time.ZoneId` accepts, for example
   `America/Argentina/Buenos_Aires` or `UTC`). Both absent = off. Registration refuses (HTTP 400, nothing
   registered) with `MANDATE_CAP_TIMEZONE_INVALID` a month cap without a zone, a zone `ZoneId` cannot
-  parse, or a zone without a month cap; and with `MANDATE_PER_MONTH_MAX_INVALID` a month cap at or below
+  parse, or a zone without a month cap (since N6, a zone may also serve an N6 `CALENDAR_MONTH` cap on its
+  own); and with `MANDATE_PER_MONTH_MAX_INVALID` a month cap at or below
   zero. An amendment replaces the whole mandate.
 - **What the month is, exactly.** For the same principal (after `normalizeId`), the same `mandateId` (all
   its versions) and the same currency: every positive-amount action this notary witnessed whose notary
@@ -467,6 +468,71 @@ whose budget is USD 100,000. N1 is that monthly budget. It is built for the cale
 - **Refunds count.** A positive-amount `refund` counts toward the month like any action; the action type
   is declared by the client.
 - **Currency.** Caps are raw minor units per currency; an agent splitting across currencies is not summed.
+- **Not a gate.** It detects and records; stopping the payment would need gate mode, a later phase.
+
+## Control N6: a cap per counterparty, per period (since 2026-09-25)
+
+The per-transaction, per-day and per-month caps say nothing about WHO receives the money. Three payments of
+USD 8,000 to `seller-d4` in one month each pass a USD 10,000 per-transaction cap and a USD 50,000 daily cap,
+although USD 24,000 went to one payee whose budget is USD 20,000 a month. N6 is that per-payee budget.
+
+- **How to turn it on.** Register (or amend) a mandate with `"perCounterpartyMaxMinor"` (minor units) and
+  `"perCounterpartyPeriod"`, which must say explicitly which period applies: `CALENDAR_MONTH` (the month is
+  read in `"capTimeZone"`, the same field N1 uses, which is then required) or `ROLLING` (with
+  `"perCounterpartyRollingSeconds"`, from 1 second to 31 days). All three absent = off. Registration refuses
+  (HTTP 400, nothing registered) every other combination with `MANDATE_COUNTERPARTY_CAP_INVALID`: a cap at
+  or below zero or without a period, a period or seconds without a cap, a period spelled any other way (it is
+  case-sensitive), `CALENDAR_MONTH` without a zone `ZoneId` accepts or with rolling seconds, `ROLLING` without
+  seconds, with seconds at or below zero or with more than 31 days. A zone next to a `ROLLING` cap and no
+  month cap is refused like any lone zone (`MANDATE_CAP_TIMEZONE_INVALID`). An amendment replaces the whole
+  mandate.
+- **What the total is, exactly.** For the same principal (after `normalizeId`), the same `mandateId` (all its
+  versions), the same currency AND the same counterparty after `normalizeId` (so `seller-d4`, ` Seller-D4 `
+  and `SELLER-D4` are one payee): every positive-amount action this notary witnessed in the declared period,
+  plus the current one. `CALENDAR_MONTH` is the calendar month of the notary receive time in `capTimeZone`
+  (02:00 UTC on 1 October counts into September for a Buenos Aires mandate); `ROLLING` is the last
+  `perCounterpartyRollingSeconds` of notary receive time, lower edge exclusive (the N5 convention). Keyed by
+  the notary clock, never by the client's `occurredAt`. Actions that failed a check still count (money that
+  moved, moved). The entries are kept for every mandate, so a cap switched on by an amendment sees the
+  earlier versions' actions.
+- **What it records.** Checked inside `MANDATE_RESPECTED`, LAST, after the calendar-month code: total over the
+  cap -> FAIL `PER_COUNTERPARTY_MAX_EXCEEDED`. The notary's own `counterpartyPeriodTotalMinorIncludingThis`
+  (and, for `CALENDAR_MONTH` only, `counterpartyPeriodKey`, for example
+  `2026-09@America/Argentina/Buenos_Aires`) is recorded in the acta whatever the verdict. The sum saturates at
+  the largest long instead of wrapping.
+- **It records a FAIL verdict, it never blocks the payment.** Witness mode: the FAIL acta is signed,
+  appended, the ledger posts the amount, and the HTTP answer has the same status as a
+  `PER_DAY_MAX_EXCEEDED` acta. No new refusal of an action and no seventh rule.
+- **Acta format.** A mandate that declares the cap makes the acta `agent-notary-acta/v5`. The v5 tail gains a
+  last segment tagged `v5-counterparty-cap` (`perCounterpartyMaxMinor`, `perCounterpartyPeriod`,
+  `perCounterpartyRollingSeconds`, `capTimeZone`, the total and the key) only when the cap is declared, so N7,
+  N5 and N1 v5 actas keep exactly their bytes, and a control-free acta is still `agent-notary-acta/v4`, byte
+  for byte. The offline verifier and `acta-verify-cli` re-derive the verdict from the recorded total; an
+  edited total, or an edited zone, fails verification.
+
+### Limits of N6 (what the code does, stated plainly)
+
+- **A lookalike spelling is a different payee.** `normalizeId` folds case, whitespace, format characters and
+  NFKC forms, but NOT confusables: `seller-d4` written with the Unicode hyphen U+2010, or with a Cyrillic `e`
+  (U+0435), is a different payee with its own total, so an agent that varies the spelling splits the total
+  (under-counts, the unsafe direction). With a counterparty allow-list, an unlisted spelling is recorded as
+  FAIL `COUNTERPARTY_NOT_ALLOWLISTED` instead (still not blocked).
+- **It only sees the actions the client sends.** An agent that never reports a payment is not counted.
+- **A restart resets every per-counterparty total to zero.** The entries live in memory in `ActaStore`
+  (under-counts, the unsafe direction).
+- **Memory.** One small entry per positive-amount action is kept per (principal, mandate, currency,
+  counterparty) bucket for up to 32 days, for every mandate, evicted on the next ingest to the same bucket; a
+  payee that is never paid again keeps its last entries until a restart.
+- **The offline verifier trusts the recorded total and key.** It does not re-count them from the chain, nor
+  re-derive the key from the timestamp (the same trust class as the per-day total); both are under the hash
+  and the signature.
+- **First failing clause wins.** An action that already fails an earlier clause (for example
+  `PER_DAY_MAX_EXCEEDED` or `PER_MONTH_MAX_EXCEEDED`) carries that code, not the N6 one; its N6 total is still
+  recorded.
+- **A calendar cap is evaded by splitting across the month boundary**, as for N1; declare `ROLLING` instead.
+- **Scope.** Per principal, per mandate id and per currency: the same payee paid under two mandates, or in two
+  currencies, has two totals. Refunds count toward the total like any action (the action type is declared by
+  the client).
 - **Not a gate.** It detects and records; stopping the payment would need gate mode, a later phase.
 
 ## Limits (honest, beta-1)
@@ -512,7 +578,7 @@ whose budget is USD 100,000. N1 is that monthly budget. It is built for the cale
   perTransactionMaxMinor, perDayMaxMinor, allowedCurrencies, counterpartyAllowList, counterpartyDenyList,
   approvalRequiredThresholdMinor, approverAllowList, openingBalanceMinor, createdAt,
   newCounterpartyRequiresApproval, rollingWindowSeconds, rollingWindowMaxMinor, rollingWindowMaxCount, perMonthMaxMinor,
-  capTimeZone). Since 2026-09-24
+  capTimeZone, perCounterpartyMaxMinor, perCounterpartyPeriod, perCounterpartyRollingSeconds). Since 2026-09-24
   `POST /api/mandates` needs the principal's own API key, so a caller registers mandates only for the
   principal its key is bound to; but an API key authenticates a CALLER, it does not sign a mandate, and
   whoever holds the principal's key (its agent included: there is one key tier per principal) can register
