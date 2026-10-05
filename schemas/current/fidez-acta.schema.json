@@ -97,7 +97,7 @@
         "attemptedAsset": { "type": "string", "minLength": 1 },
         "ledgerEventRef": { "type": "string", "minLength": 1 }
       },
-      "description": "P3-F refusal receipts (2026-10-05), agent-notary-acta/v5 only, inside the signed facts tail (v5-refusal segment, last): what the agent refused - the refusal code, the attempted amount and asset, and the ledger event it refers to. Present iff event.actionType is refusal (amountMinor 0); no money moved. Absent on every other acta."
+      "description": "P3-F refusal receipts (2026-10-05), agent-notary-acta/v5 only, inside the signed facts tail (v5-refusal segment, last): what the agent refused - the refusal code, the attempted amount and asset, and the ledger event it refers to. Allowed ONLY on an agent-notary-acta/v5 acta whose event.actionType is refusal and event.amountMinor is 0 (enforced by the last top-level allOf entry, verifier AMEND 80 F-A); no money moved. Rejected on every other acta."
     },
     "event": {
       "$ref": "https://fidez.dev/schemas/current/fidez-action-event-core.schema.json"
@@ -328,6 +328,17 @@
             "else": { "properties": { "counterpartyPeriodKey": false } }
           }
         ]
+      }
+    },
+    {
+      "$comment": "Verifier AMEND 80 F-A (2026-10-05): refusal facts are allowed ONLY on an agent-notary-acta/v5 acta whose event is a refusal (actionType refusal, amountMinor 0), mirroring the Java format gate (ActaCanonical.formatRejectionReasonOrNull), which refuses any other acta carrying them. Before this, a v5 four-controls payment carrying a refusal object matched the controls branch and was accepted.",
+      "if": { "required": ["refusal"] },
+      "then": {
+        "required": ["actaFormatVersion", "event"],
+        "properties": {
+          "actaFormatVersion": { "const": "agent-notary-acta/v5" },
+          "event": { "required": ["actionType", "amountMinor"], "properties": { "actionType": { "const": "refusal" }, "amountMinor": { "const": 0 } } }
+        }
       }
     }
   ]

@@ -638,7 +638,8 @@ public final class ActaCanonical {
         boolean isRefusal = com.agentnotary.core.model.RefusalFacts.isRefusal(record.event(), record.refusal());
         if (record.refusal() != null && !(v5 && isRefusal)) {
             return "ACTA_FORMAT_UNSUPPORTED: this acta carries refusal facts but is not an " + ACTA_FORMAT_VERSION_V5
-                    + " acta whose event is a refusal (actionType \"refusal\", amountMinor 0, attemptedAmountMinor >= 1). "
+                    + " acta whose event is a well-formed refusal (actionType \"refusal\", amountMinor 0, "
+                    + "attemptedAmountMinor >= 1, non-empty code, attemptedAsset and ledgerEventRef). "
                     + "Refusal facts are signed only there, so the record is refused rather than re-hashed without them.";
         }
         // NARROW exemption: a refusal under a control-free mandate is v5 (plan v6 N23) with no control tail. A

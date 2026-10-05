@@ -193,7 +193,8 @@ public final class ActaBuilder {
     }
 
     /** P3-F refusal receipts (2026-10-05): the full form. {@code refusalOrNull} is accepted only for a
-     *  well-formed refusal event (actionType "refusal", amountMinor 0, attemptedAmountMinor >= 1); a refusal
+     *  well-formed refusal event (actionType "refusal", amountMinor 0, attemptedAmountMinor >= 1, non-empty code,
+     *  attemptedAsset and ledgerEventRef - see RefusalFacts.isRefusal); a refusal
      *  acta is always {@code agent-notary-acta/v5}, so its facts are signed even under a control-free mandate. */
     public static ActaRecord build(String actaId, Instant notaryTimestamp, Instant railTimestampOrNull,
                                    MandateSnapshot mandateOrNull, ActionEventCore event,
@@ -211,7 +212,7 @@ public final class ActaBuilder {
         boolean isRefusal = com.agentnotary.core.model.RefusalFacts.isRefusal(event, refusalOrNull);
         if (refusalOrNull != null && !isRefusal) {
             throw new IllegalArgumentException("refusal facts are accepted only for actionType \"refusal\" with "
-                    + "amountMinor 0 and attemptedAmountMinor >= 1");
+                    + "amountMinor 0, attemptedAmountMinor >= 1 and a non-empty code, attemptedAsset and ledgerEventRef");
         }
 
         // v5 iff the mandate declares a control OR the acta is a refusal (P3-F, plan v6 N23); v4 (byte-identical

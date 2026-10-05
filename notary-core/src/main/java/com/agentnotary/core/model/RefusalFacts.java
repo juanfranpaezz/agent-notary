@@ -11,10 +11,18 @@ public record RefusalFacts(String code, long attemptedAmountMinor, String attemp
     /** The {@code actionType} of a refusal event. */
     public static final String ACTION_TYPE = "refusal";
 
-    /** True iff the event is a well-formed refusal: actionType "refusal", amountMinor 0, refusal facts present and
-     *  an attempted amount of at least 1. Shared by the builder, the format gate and the mandate rule. */
+    /** True iff the event is a well-formed refusal: actionType "refusal", amountMinor 0, refusal facts present, an
+     *  attempted amount of at least 1, and a non-null, non-empty code, attemptedAsset and ledgerEventRef (verifier
+     *  AMEND 80 F-B, 2026-10-05: exactly the acta schema's {@code minLength: 1}, so Java neither mints nor verifies a
+     *  receipt the schema rejects). Shared by the builder, the format gate and the mandate rule. */
     public static boolean isRefusal(ActionEventCore event, RefusalFacts refusalOrNull) {
         return event != null && ACTION_TYPE.equals(event.actionType()) && refusalOrNull != null
-                && event.amountMinor() == 0 && refusalOrNull.attemptedAmountMinor() >= 1;
+                && event.amountMinor() == 0 && refusalOrNull.attemptedAmountMinor() >= 1
+                && nonEmpty(refusalOrNull.code()) && nonEmpty(refusalOrNull.attemptedAsset())
+                && nonEmpty(refusalOrNull.ledgerEventRef());
+    }
+
+    private static boolean nonEmpty(String value) {
+        return value != null && !value.isEmpty();
     }
 }
