@@ -81,7 +81,28 @@ public final class ActaJson {
         if (controlKeyRefusal != null) {
             throw new IllegalArgumentException(controlKeyRefusal);
         }
+        String refusalKeyRefusal = refusalNullKeyRefusalOrNull(document, record);
+        if (refusalKeyRefusal != null) {
+            throw new IllegalArgumentException(refusalKeyRefusal);
+        }
         return record;
+    }
+
+    /**
+     * Verifier 2026-10-05 D1 (action A1): a genuine signed v5 PAYMENT acta whose JSON was edited to carry
+     * {@code "refusal": null} parsed to a record with no refusal facts, re-hashed clean and verified OVERALL PASS
+     * (CLI exit 0), while the acta schema refuses it (refusal must be an object) and the build before P3-F refused
+     * it as an unknown property. The {@code refusal} key may appear only carrying refusal facts, never as null, on
+     * any acta version: the KEY is checked here, on the document, because the parse drops the null.
+     */
+    static String refusalNullKeyRefusalOrNull(JsonNode document, ActaRecord record) {
+        if (!document.has("refusal") || record.refusal() != null) {
+            return null;
+        }
+        return "ACTA_FORMAT_UNSUPPORTED: this acta's JSON carries the key refusal with the value null. The key "
+                + "may appear only on a refusal acta, carrying its refusal facts. A null would be dropped by the "
+                + "parser, so the record would re-hash clean while the file carries bytes that no hash and no "
+                + "signature cover. The document is refused rather than verified without them.";
     }
 
     /**
