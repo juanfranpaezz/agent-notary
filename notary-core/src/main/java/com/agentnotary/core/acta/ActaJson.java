@@ -103,7 +103,7 @@ public final class ActaJson {
         String offendingKey = null;
         for (String key : java.util.List.of("counterpartyNewUnderMandate", "rollingWindowTotalMinorIncludingThis",
                 "rollingWindowCountIncludingThis", "monthTotalMinorIncludingThis", "monthPeriodKey",
-                "counterpartyPeriodTotalMinorIncludingThis", "counterpartyPeriodKey")) {
+                "counterpartyPeriodTotalMinorIncludingThis", "counterpartyPeriodKey", "refusal")) {
             if (offendingKey == null && document.has(key)) {
                 offendingKey = key;
             }

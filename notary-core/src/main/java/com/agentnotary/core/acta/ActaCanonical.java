@@ -152,6 +152,11 @@ public final class ActaCanonical {
      *  v5 actas keep their Run 1-3 bytes. */
     public static final String V5_COUNTERPARTY_CAP_TAIL_TAG = "v5-counterparty-cap";
 
+    /** P3-F refusal receipts (2026-10-05): tag of the refusal segment, appended to the v5 tail LAST (after the
+     *  per-counterparty segment, if any) ONLY when the acta carries refusal facts, so every earlier v5 byte
+     *  string is unchanged. A refusal acta is always v5, whatever its mandate declares (plan v6 N23). */
+    public static final String V5_REFUSAL_TAIL_TAG = "v5-refusal";
+
     /** The acta salt is 256 bits, rendered as 64 lowercase hex characters. */
     public static final int ACTA_SALT_BYTES = 32;
 
@@ -243,7 +248,7 @@ public final class ActaCanonical {
                         record.clientActionRefOrNull()), record.counterpartyNewUnderMandate(),
                 record.rollingWindowTotalMinorIncludingThis(), record.rollingWindowCountIncludingThis(),
                 record.monthTotalMinorIncludingThis(), record.monthPeriodKey(),
-                record.counterpartyPeriodTotalMinorIncludingThis(), record.counterpartyPeriodKey());
+                record.counterpartyPeriodTotalMinorIncludingThis(), record.counterpartyPeriodKey(), record.refusal());
     }
 
     /** The v4 form (no control observation). Emits the v5 tail only if {@code attributes} declares v5. */
@@ -336,6 +341,31 @@ public final class ActaCanonical {
                                         String monthPeriodKeyOrNull,
                                         Long counterpartyPeriodTotalMinorIncludingThisOrNull,
                                         String counterpartyPeriodKeyOrNull) {
+        return canonicalFacts(actaId, notaryTimestamp, railTimestampOrNull, mandate, event, railOrNull,
+                approvalOrNull, cumulativeDayTotalMinorIncludingThis, ledgerEffect, maxTimestampSkewSeconds,
+                attributes, counterpartyNewUnderMandateOrNull, rollingWindowTotalMinorIncludingThisOrNull,
+                rollingWindowCountIncludingThisOrNull, monthTotalMinorIncludingThisOrNull, monthPeriodKeyOrNull,
+                counterpartyPeriodTotalMinorIncludingThisOrNull, counterpartyPeriodKeyOrNull, null);
+    }
+
+    /**
+     * The full form since P3-F refusal receipts (2026-10-05). Identical to the Run 4 form for every acta that
+     * carries no refusal facts. When it carries them (v5 only), a last segment follows:
+     * {@link #V5_REFUSAL_TAIL_TAG}, then {@code code}, {@code attemptedAmountMinor}, {@code attemptedAsset} and
+     * {@code ledgerEventRef}, so the refusal is inside the signed facts.
+     */
+    public static String canonicalFacts(String actaId, Instant notaryTimestamp, Instant railTimestampOrNull,
+                                        MandateSnapshot mandate, ActionEventCore event, RailConfirmation railOrNull,
+                                        HumanApproval approvalOrNull, long cumulativeDayTotalMinorIncludingThis,
+                                        LedgerEffect ledgerEffect, long maxTimestampSkewSeconds,
+                                        SignedAttributes attributes, Boolean counterpartyNewUnderMandateOrNull,
+                                        Long rollingWindowTotalMinorIncludingThisOrNull,
+                                        Integer rollingWindowCountIncludingThisOrNull,
+                                        Long monthTotalMinorIncludingThisOrNull,
+                                        String monthPeriodKeyOrNull,
+                                        Long counterpartyPeriodTotalMinorIncludingThisOrNull,
+                                        String counterpartyPeriodKeyOrNull,
+                                        com.agentnotary.core.model.RefusalFacts refusalOrNull) {
         StringBuilder sb = new StringBuilder();
 
         // The salt goes FIRST (PRIVACY-DESIGN A1): everything after it is prefixed by 256 unguessable
@@ -440,7 +470,8 @@ public final class ActaCanonical {
                 field(sb, stringOrNull(monthTotalMinorIncludingThisOrNull));
                 field(sb, monthPeriodKeyOrNull);
             }
-            // N6 segment (four-controls Run 4): only when the per-counterparty cap is declared, LAST, so
+            // N6 segment (four-controls Run 4): only when the per-counterparty cap is declared, after N1 (the
+            // P3-F refusal segment, when present, now follows it), so
             // N7/N5/N1 v5 bytes hold. The zone is repeated here so an N6-only calendar cap signs its zone.
             if (mandate.declaresCounterpartyCap()) {
                 field(sb, V5_COUNTERPARTY_CAP_TAIL_TAG);
@@ -450,6 +481,15 @@ public final class ActaCanonical {
                 field(sb, mandate.capTimeZone());
                 field(sb, stringOrNull(counterpartyPeriodTotalMinorIncludingThisOrNull));
                 field(sb, counterpartyPeriodKeyOrNull);
+            }
+            // P3-F refusal segment (2026-10-05): only when the acta carries refusal facts, LAST, so every
+            // earlier v5 byte string holds.
+            if (refusalOrNull != null) {
+                field(sb, V5_REFUSAL_TAIL_TAG);
+                field(sb, refusalOrNull.code());
+                field(sb, String.valueOf(refusalOrNull.attemptedAmountMinor()));
+                field(sb, refusalOrNull.attemptedAsset());
+                field(sb, refusalOrNull.ledgerEventRef());
             }
         }
 
@@ -593,7 +633,18 @@ public final class ActaCanonical {
                     + "carries no observation). A " + ACTA_FORMAT_VERSION_V5 + " acta like that is not one this "
                     + "build ever emits.";
         }
-        if (v5 && !(snapshotDeclaresControl && carriesObservation && pairingHolds)) {
+        // P3-F refusal receipts (2026-10-05, verifier v6-delta N30). Refusal facts are signed only in the v5 tail
+        // and only for a well-formed refusal event; any other record carrying them is not one this build emits.
+        boolean isRefusal = com.agentnotary.core.model.RefusalFacts.isRefusal(record.event(), record.refusal());
+        if (record.refusal() != null && !(v5 && isRefusal)) {
+            return "ACTA_FORMAT_UNSUPPORTED: this acta carries refusal facts but is not an " + ACTA_FORMAT_VERSION_V5
+                    + " acta whose event is a refusal (actionType \"refusal\", amountMinor 0, attemptedAmountMinor >= 1). "
+                    + "Refusal facts are signed only there, so the record is refused rather than re-hashed without them.";
+        }
+        // NARROW exemption: a refusal under a control-free mandate is v5 (plan v6 N23) with no control tail. A
+        // control-free v5 acta that is NOT a refusal still falls through to the refusal below (plant iii).
+        boolean controlFreeRefusal = isRefusal && !snapshotDeclaresControl && !carriesObservation;
+        if (v5 && !(snapshotDeclaresControl && carriesObservation && pairingHolds) && !controlFreeRefusal) {
             return "ACTA_FORMAT_UNSUPPORTED: this acta declares " + ACTA_FORMAT_VERSION_V5 + " but lacks its "
                     + "control tail (the mandate snapshot must declare newCounterpartyRequiresApproval=true "
                     + "and the record must carry counterpartyNewUnderMandate). A " + ACTA_FORMAT_VERSION_V5

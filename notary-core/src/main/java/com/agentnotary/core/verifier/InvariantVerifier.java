@@ -416,6 +416,29 @@ public final class InvariantVerifier {
                                            Integer rollingWindowCountIncludingThisOrNull,
                                            Long monthTotalMinorIncludingThisOrNull,
                                            Long counterpartyPeriodTotalMinorIncludingThisOrNull) {
+        return mandateRespected(mandate, event, cumulativeDayTotalMinorIncludingThis, receivedAt,
+                maxTimestampSkewSeconds, ledgerEffectOrNull, rollingWindowTotalMinorIncludingThisOrNull,
+                rollingWindowCountIncludingThisOrNull, monthTotalMinorIncludingThisOrNull,
+                counterpartyPeriodTotalMinorIncludingThisOrNull, null);
+    }
+
+    /**
+     * Invariant 3 with P3-F refusal receipts (2026-10-05). For every event that is not a well-formed refusal this
+     * is the Run 4 form, byte for byte. For a refusal (actionType "refusal", amountMinor 0, refusal facts with an
+     * attempted amount >= 1) the INVALID_AMOUNT rule is skipped and, after the binding, skew and validity checks,
+     * the controls are evaluated INFORMATIONALLY against the attempted amount and asset (no money moved, nothing
+     * is booked): the verdict is PASS {@code REFUSAL_RECORDED} and its detail names what the attempt would have hit.
+     */
+    public static Verdict mandateRespected(MandateSnapshot mandate, ActionEventCore event,
+                                           long cumulativeDayTotalMinorIncludingThis, Instant receivedAt,
+                                           long maxTimestampSkewSeconds,
+                                           LedgerEffect ledgerEffectOrNull,
+                                           Long rollingWindowTotalMinorIncludingThisOrNull,
+                                           Integer rollingWindowCountIncludingThisOrNull,
+                                           Long monthTotalMinorIncludingThisOrNull,
+                                           Long counterpartyPeriodTotalMinorIncludingThisOrNull,
+                                           com.agentnotary.core.model.RefusalFacts refusalOrNull) {
+        boolean refusal = com.agentnotary.core.model.RefusalFacts.isRefusal(event, refusalOrNull);
         if (mandate == null) {
             return Verdict.fail(MANDATE_RESPECTED, "MANDATE_VERSION_UNKNOWN",
                     "MANDATE_VERSION_UNKNOWN: the referenced mandate id/version is not registered");
@@ -454,7 +477,7 @@ public final class InvariantVerifier {
                                 + "principal account and no other.");
             }
         }
-        if (event.amountMinor() <= 0) {
+        if (!refusal && event.amountMinor() <= 0) {
             return Verdict.fail(MANDATE_RESPECTED, "INVALID_AMOUNT",
                     "INVALID_AMOUNT: amountMinor must be positive, got " + event.amountMinor());
         }
@@ -474,6 +497,18 @@ public final class InvariantVerifier {
             return Verdict.fail(MANDATE_RESPECTED, "MANDATE_EXPIRED",
                     "MANDATE_EXPIRED: action received at " + receivedAt + " (claimed occurredAt "
                             + event.occurredAt() + ") is at or after validUntil " + mandate.validUntil());
+        }
+        if (refusal) {
+            Verdict attempt = mandateRespected(mandate, new ActionEventCore(event.actionType(), event.counterpartyId(),
+                    refusalOrNull.attemptedAmountMinor(), refusalOrNull.attemptedAsset(), event.railReference(),
+                    event.agentIntentHash(), event.occurredAt()), cumulativeDayTotalMinorIncludingThis, receivedAt,
+                    maxTimestampSkewSeconds, null, rollingWindowTotalMinorIncludingThisOrNull,
+                    rollingWindowCountIncludingThisOrNull, monthTotalMinorIncludingThisOrNull,
+                    counterpartyPeriodTotalMinorIncludingThisOrNull, null);
+            return Verdict.pass(MANDATE_RESPECTED, "REFUSAL_RECORDED", "REFUSAL_RECORDED: the agent refused ("
+                    + refusalOrNull.code() + ") an attempted " + refusalOrNull.attemptedAmountMinor() + " "
+                    + refusalOrNull.attemptedAsset() + "; no money moved; evaluated informationally, the attempt was "
+                    + (attempt.pass() ? "within this mandate" : attempt.code()));
         }
         if (!mandate.allowedCurrencies().contains(event.currency())) {
             return Verdict.fail(MANDATE_RESPECTED, "CURRENCY_NOT_ALLOWED",

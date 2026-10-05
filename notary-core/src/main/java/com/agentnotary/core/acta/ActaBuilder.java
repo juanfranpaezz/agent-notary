@@ -184,10 +184,40 @@ public final class ActaBuilder {
                                    Integer rollingWindowCountIncludingThisOrNull,
                                    Long monthTotalMinorIncludingThisOrNull,
                                    Long counterpartyPeriodTotalMinorIncludingThisOrNull) {
+        return build(actaId, notaryTimestamp, railTimestampOrNull, mandateOrNull, event, railOrNull, approvalOrNull,
+                cumulativeDayTotalMinorIncludingThis, ledgerEffect, maxTimestampSkewSeconds, previousHash, chainSeq,
+                signer, approvalFirstUse, railTransactionFirstUse, actaSalt, evidenceSource, clientActionRefOrNull,
+                counterpartyNewUnderMandateOrNull, rollingWindowTotalMinorIncludingThisOrNull,
+                rollingWindowCountIncludingThisOrNull, monthTotalMinorIncludingThisOrNull,
+                counterpartyPeriodTotalMinorIncludingThisOrNull, null);
+    }
 
-        // v5 iff the mandate declares a control; v4 (byte-identical to before) otherwise.
+    /** P3-F refusal receipts (2026-10-05): the full form. {@code refusalOrNull} is accepted only for a
+     *  well-formed refusal event (actionType "refusal", amountMinor 0, attemptedAmountMinor >= 1); a refusal
+     *  acta is always {@code agent-notary-acta/v5}, so its facts are signed even under a control-free mandate. */
+    public static ActaRecord build(String actaId, Instant notaryTimestamp, Instant railTimestampOrNull,
+                                   MandateSnapshot mandateOrNull, ActionEventCore event,
+                                   RailConfirmation railOrNull, HumanApproval approvalOrNull,
+                                   long cumulativeDayTotalMinorIncludingThis, LedgerEffect ledgerEffect,
+                                   long maxTimestampSkewSeconds, String previousHash, long chainSeq,
+                                   NotarySigner signer, boolean approvalFirstUse, boolean railTransactionFirstUse,
+                                   String actaSalt, String evidenceSource, String clientActionRefOrNull,
+                                   Boolean counterpartyNewUnderMandateOrNull,
+                                   Long rollingWindowTotalMinorIncludingThisOrNull,
+                                   Integer rollingWindowCountIncludingThisOrNull,
+                                   Long monthTotalMinorIncludingThisOrNull,
+                                   Long counterpartyPeriodTotalMinorIncludingThisOrNull,
+                                   com.agentnotary.core.model.RefusalFacts refusalOrNull) {
+        boolean isRefusal = com.agentnotary.core.model.RefusalFacts.isRefusal(event, refusalOrNull);
+        if (refusalOrNull != null && !isRefusal) {
+            throw new IllegalArgumentException("refusal facts are accepted only for actionType \"refusal\" with "
+                    + "amountMinor 0 and attemptedAmountMinor >= 1");
+        }
+
+        // v5 iff the mandate declares a control OR the acta is a refusal (P3-F, plan v6 N23); v4 (byte-identical
+        // to before) otherwise.
         boolean declaresControl = mandateOrNull != null && mandateOrNull.declaresAnyControl();
-        String actaFormatVersion = declaresControl ? ActaCanonical.ACTA_FORMAT_VERSION_V5
+        String actaFormatVersion = (declaresControl || isRefusal) ? ActaCanonical.ACTA_FORMAT_VERSION_V5
                 : ActaCanonical.ACTA_FORMAT_VERSION;
         // Run 2: each observation is recorded only for ITS control (Run 1 keyed N7 on "any control", which
         // was the same thing while N7 was the only control).
@@ -244,7 +274,7 @@ public final class ActaBuilder {
                 InvariantVerifier.noOverdraft(ledgerEffect.debitPostBalanceMinor(), ledgerEffect.creditPostBalanceMinor()),
                 InvariantVerifier.mandateRespected(mandateOrNull, event, cumulativeDayTotalMinorIncludingThis,
                         notarySecond, maxTimestampSkewSeconds, ledgerEffect, rollingWindowTotal, rollingWindowCount,
-                        monthTotal, counterpartyPeriodTotal),
+                        monthTotal, counterpartyPeriodTotal, refusalOrNull),
                 InvariantVerifier.approvalPresentWhenRequired(mandateOrNull, event, approvalOrNull, approvalFirstUse,
                         notarySecond, Boolean.TRUE.equals(counterpartyNewUnderMandate)),
                 railMatch,
@@ -267,7 +297,8 @@ public final class ActaBuilder {
         String facts = ActaCanonical.canonicalFacts(actaId, notarySecond, railSecond, mandateForFacts,
                 event, railOrNull, approvalOrNull, cumulativeDayTotalMinorIncludingThis, ledgerEffect,
                 maxTimestampSkewSeconds, attributes, counterpartyNewUnderMandate, rollingWindowTotal,
-                rollingWindowCount, monthTotal, monthPeriodKey, counterpartyPeriodTotal, counterpartyPeriodKey);
+                rollingWindowCount, monthTotal, monthPeriodKey, counterpartyPeriodTotal, counterpartyPeriodKey,
+                refusalOrNull);
         String coreHash = ActaCanonical.coreHash(facts);
 
         // PRIVACY-DESIGN change A2: the sealed hash commits to the DIGEST of the verdicts, not their text.
@@ -282,7 +313,7 @@ public final class ActaBuilder {
                 actaFormatVersion, approvalFirstUse, railTransactionFirstUse,
                 actaSalt, evidenceSource, null, clientActionRefOrNull, counterpartyNewUnderMandate,
                 rollingWindowTotal, rollingWindowCount, monthTotal, monthPeriodKey, counterpartyPeriodTotal,
-                counterpartyPeriodKey);
+                counterpartyPeriodKey, refusalOrNull);
     }
 
     private static MandateSnapshot absentMandateSnapshot(ActionEventCore event) {

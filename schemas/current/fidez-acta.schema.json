@@ -87,6 +87,18 @@
     "mandateSnapshot": {
       "$ref": "https://fidez.dev/schemas/current/fidez-mandate-snapshot.schema.json"
     },
+    "refusal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "attemptedAmountMinor", "attemptedAsset", "ledgerEventRef"],
+      "properties": {
+        "code": { "type": "string", "minLength": 1 },
+        "attemptedAmountMinor": { "type": "integer", "minimum": 1 },
+        "attemptedAsset": { "type": "string", "minLength": 1 },
+        "ledgerEventRef": { "type": "string", "minLength": 1 }
+      },
+      "description": "P3-F refusal receipts (2026-10-05), agent-notary-acta/v5 only, inside the signed facts tail (v5-refusal segment, last): what the agent refused - the refusal code, the attempted amount and asset, and the ledger event it refers to. Present iff event.actionType is refusal (amountMinor 0); no money moved. Absent on every other acta."
+    },
     "event": {
       "$ref": "https://fidez.dev/schemas/current/fidez-action-event-core.schema.json"
     },
@@ -220,6 +232,7 @@
           "monthPeriodKey": false,
           "counterpartyPeriodTotalMinorIncludingThis": false,
           "counterpartyPeriodKey": false,
+          "refusal": false,
           "mandateSnapshot": { "properties": {
             "newCounterpartyRequiresApproval": false,
             "rollingWindowSeconds": false,
@@ -246,7 +259,21 @@
           { "required": ["counterpartyNewUnderMandate"] },
           { "required": ["rollingWindowTotalMinorIncludingThis", "rollingWindowCountIncludingThis"] },
           { "required": ["monthTotalMinorIncludingThis", "monthPeriodKey"] },
-          { "required": ["counterpartyPeriodTotalMinorIncludingThis"] }
+          { "required": ["counterpartyPeriodTotalMinorIncludingThis"] },
+          {
+            "$comment": "P3-F (2026-10-05, verifier v6-delta N30): the NARROW exemption. A refusal acta under a control-free mandate is v5 with no control observation; a control-free v5 acta that is NOT a refusal matches no branch and stays rejected.",
+            "required": ["refusal", "event"],
+            "properties": {
+              "event": { "required": ["actionType", "amountMinor"], "properties": { "actionType": { "const": "refusal" }, "amountMinor": { "const": 0 } } },
+              "mandateSnapshot": { "properties": { "newCounterpartyRequiresApproval": false, "rollingWindowSeconds": false, "perMonthMaxMinor": false, "perCounterpartyMaxMinor": false } }
+            },
+            "not": { "anyOf": [
+              { "required": ["counterpartyNewUnderMandate"] }, { "required": ["rollingWindowTotalMinorIncludingThis"] },
+              { "required": ["rollingWindowCountIncludingThis"] }, { "required": ["monthTotalMinorIncludingThis"] },
+              { "required": ["monthPeriodKey"] }, { "required": ["counterpartyPeriodTotalMinorIncludingThis"] },
+              { "required": ["counterpartyPeriodKey"] }
+            ] }
+          }
         ],
         "dependentRequired": {
           "rollingWindowTotalMinorIncludingThis": ["rollingWindowCountIncludingThis"],

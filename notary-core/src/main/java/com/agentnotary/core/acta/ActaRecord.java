@@ -92,7 +92,31 @@ public record ActaRecord(
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
         Long counterpartyPeriodTotalMinorIncludingThis,
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-        String counterpartyPeriodKey) {
+        String counterpartyPeriodKey,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        com.agentnotary.core.model.RefusalFacts refusal) {
+
+    /** Arity before P3-F refusal receipts (2026-10-05): every acta that is not a refusal carries no refusal
+     *  facts; {@code refusal} is {@code null} and omitted from the JSON, so its bytes are unchanged. */
+    public ActaRecord(String actaId, Instant notaryTimestamp, Instant railTimestampOrNull,
+                      MandateSnapshot mandateSnapshot, ActionEventCore event, RailConfirmation railConfirmationOrNull,
+                      HumanApproval approvalOrNull, long cumulativeDayTotalMinorIncludingThis, LedgerEffect ledgerEffect,
+                      long maxTimestampSkewSeconds, List<Verdict> verdicts, String previousHash, String coreHash,
+                      String hash, String signatureAlgorithm, String signatureBase64, String notaryPublicKeyBase64,
+                      String evidenceGrade, long chainSeq, String actaFormatVersion, boolean approvalFirstUse,
+                      boolean railTransactionFirstUse, String actaSalt, String evidenceSource, Instant bodyErasedAt,
+                      String clientActionRefOrNull, Boolean counterpartyNewUnderMandate,
+                      Long rollingWindowTotalMinorIncludingThis, Integer rollingWindowCountIncludingThis,
+                      Long monthTotalMinorIncludingThis, String monthPeriodKey,
+                      Long counterpartyPeriodTotalMinorIncludingThis, String counterpartyPeriodKey) {
+        this(actaId, notaryTimestamp, railTimestampOrNull, mandateSnapshot, event, railConfirmationOrNull,
+                approvalOrNull, cumulativeDayTotalMinorIncludingThis, ledgerEffect, maxTimestampSkewSeconds, verdicts,
+                previousHash, coreHash, hash, signatureAlgorithm, signatureBase64, notaryPublicKeyBase64,
+                evidenceGrade, chainSeq, actaFormatVersion, approvalFirstUse, railTransactionFirstUse, actaSalt,
+                evidenceSource, bodyErasedAt, clientActionRefOrNull, counterpartyNewUnderMandate,
+                rollingWindowTotalMinorIncludingThis, rollingWindowCountIncludingThis, monthTotalMinorIncludingThis,
+                monthPeriodKey, counterpartyPeriodTotalMinorIncludingThis, counterpartyPeriodKey, null);
+    }
 
     /** Arity before the four controls (2026-09-25): an {@code agent-notary-acta/v4} record, which
      *  carries no control observation. {@code counterpartyNewUnderMandate} (N7, v5 only) is the
