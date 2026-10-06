@@ -130,6 +130,10 @@ public final class ActaJson {
 
     /** A date-time field: a JSON string, and not one the time module would read as an epoch number. */
     private static final class StrictInstant extends StdScalarDeserializer<Instant> {
+        /** RFC 3339 section 5.6 date-time: full-date "T" full-time, time-offset = "Z" / ("+" / "-") hh ":" mm. */
+        private static final java.util.regex.Pattern RFC_3339_DATE_TIME = java.util.regex.Pattern.compile(
+                "\\d{4}-\\d{2}-\\d{2}[Tt]\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?([Zz]|[+-]\\d{2}:\\d{2})");
+
         StrictInstant() {
             super(Instant.class);
         }
@@ -139,10 +143,20 @@ public final class ActaJson {
             if (!p.hasToken(JsonToken.VALUE_STRING)) {
                 return (Instant) ctxt.handleUnexpectedToken(Instant.class, p);
             }
-            String text = p.getText().trim();
+            String raw = p.getText();
+            String text = raw.trim();
             if (!text.isEmpty() && text.chars().allMatch(c -> (c >= '0' && c <= '9') || c == '.' || c == '-')) {
                 return (Instant) ctxt.handleWeirdStringValue(Instant.class, text,
                         "an epoch number is not a date-time string");
+            }
+            // A4, verifier 2026-10-06: Jackson read +0000, +00 (and +00:00:00) as the same instant, so a signed acta
+            // verified PASS while the schema (format date-time = RFC 3339 section 5.6) rejects the file. Only Z or a
+            // +hh:mm / -hh:mm offset passes. DECISION: -00:00 is REFUSED. The RFC 3339 grammar admits it, but RFC 3339
+            // section 4.3 gives it another meaning than Z ("the offset to local time is unknown"), the notary never
+            // writes it, and the project's schema validator rejects it: refusing keeps one meaning per file.
+            if (!RFC_3339_DATE_TIME.matcher(raw).matches() || raw.endsWith("-00:00")) {
+                return (Instant) ctxt.handleWeirdStringValue(Instant.class, raw,
+                        "not an RFC 3339 date-time with a Z or a +hh:mm / -hh:mm offset");
             }
             return InstantDeserializer.INSTANT.deserialize(p, ctxt);
         }
