@@ -167,6 +167,30 @@ public final class ActaJson {
         }
     }
 
+    /** Refusal token: a string at a date-time position that is not an RFC 3339 date-time (verifier 2026-10-06, A5). */
+    public static final String DATE_TIME_FORMAT_CODE = "ACTA_JSON_DATE_TIME_FORMAT";
+
+    /**
+     * Verifier 2026-10-06 action A5: a malformed date-time STRING was refused as "has a JSON type the acta schema does
+     * not allow", which is wrong for a string at a string position. An epoch number written as a string keeps the
+     * type-mismatch code (a number in disguise; ActaJsonStrictScalarTypesTest pins the code) with this wording.
+     */
+    private static String dateTimeRefusal(String at, Object value) {
+        String text = String.valueOf(value);
+        String shown = text.length() > 64 ? text.substring(0, 64) + "..." : text;
+        String trimmed = text.trim();
+        boolean epoch = !trimmed.isEmpty()
+                && trimmed.chars().allMatch(c -> (c >= '0' && c <= '9') || c == '.' || c == '-');
+        String why = " The acta writes every date-time as an RFC 3339 date-time (full-date T full-time, with Z or a "
+                + "+hh:mm / -hh:mm offset; -00:00, the RFC 3339 unknown-local-offset form, is refused), and any other "
+                + "spelling is refused rather than interpreted, so the instant verified is the instant the file states.";
+        return epoch
+                ? TYPE_MISMATCH_CODE + ": the value at " + at + " is the string \"" + shown + "\", an epoch number "
+                        + "written as a string, not an RFC 3339 date-time." + why
+                : DATE_TIME_FORMAT_CODE + ": the value at " + at + " is the string \"" + shown + "\", which is not "
+                        + "an RFC 3339 date-time." + why;
+    }
+
     public static String toJson(ActaRecord record) {
         try {
             return MAPPER.writeValueAsString(record);
@@ -305,6 +329,10 @@ public final class ActaJson {
             String at = e.getPath().stream()
                     .map(r -> r.getFieldName() != null ? r.getFieldName() : String.valueOf(r.getIndex()))
                     .collect(Collectors.joining("."));
+            if (e instanceof com.fasterxml.jackson.databind.exc.InvalidFormatException f
+                    && f.getTargetType() == Instant.class) {
+                throw new IllegalArgumentException(dateTimeRefusal(at, f.getValue()), e);
+            }
             throw new IllegalArgumentException(TYPE_MISMATCH_CODE + ": the value at " + at + " has a JSON type the "
                     + "acta schema does not allow there. A reader that converted it (a string or a fractional "
                     + "number read as an integer, a number or a boolean read as text, a number read as a date-time) "
