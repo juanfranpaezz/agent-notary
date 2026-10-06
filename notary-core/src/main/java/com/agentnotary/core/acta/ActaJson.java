@@ -78,6 +78,8 @@ public final class ActaJson {
 
     /** An integer field: a JSON number whose exact decimal value is an integer in the field's range. */
     private static final class StrictIntegral<T extends Number> extends StdScalarDeserializer<T> {
+        /** A long holds at most 19 decimal digits; no integer field of an acta is wider. */
+        private static final int MAX_INTEGER_DIGITS = 19;
         private final transient Function<BigInteger, T> exact;
         private final T nullValue;
 
@@ -99,7 +101,16 @@ public final class ActaJson {
                 return (T) ctxt.handleUnexpectedToken(handledType(), p);
             }
             try {
-                return exact.apply(value.toBigIntegerExact());
+                // A1, verifier 2026-10-06 (a regression from 082df43): toBigIntegerExact materialises 10^exponent, so a
+                // 13-character 1e100000000 pinned the CPU for minutes. The size is bounded FIRST, from the decimal's
+                // scale and precision alone (no big-number arithmetic): a fraction, or more than 19 integer digits,
+                // is refused before any conversion.
+                BigDecimal stripped = value.signum() == 0 ? BigDecimal.ZERO : value.stripTrailingZeros();
+                if (stripped.scale() > 0 || (long) stripped.precision() - stripped.scale() > MAX_INTEGER_DIGITS) {
+                    return (T) ctxt.handleWeirdNumberValue(handledType(), value,
+                            "not an exact integer in the range of the field");
+                }
+                return exact.apply(stripped.toBigIntegerExact());
             } catch (ArithmeticException e) {
                 return (T) ctxt.handleWeirdNumberValue(handledType(), value,
                         "not an exact integer in the range of the field");
