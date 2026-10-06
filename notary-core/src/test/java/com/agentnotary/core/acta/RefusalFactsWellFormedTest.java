@@ -96,7 +96,18 @@ class RefusalFactsWellFormedTest {
      *  Its signature is genuine, so only the well-formedness rule in the format gate can refuse it. */
     @Test
     void signedMalformedRefusalFromTheOldBuilderIsRefusedOnEveryVerifyPath() throws IOException {
-        ActaRecord acta = ActaJson.fromJson(resource("acta-code-null-asset-empty-ref-null.json"));
+        // 2026-10-06 (explicit-null refusal): ActaJson.fromJson now refuses this frozen file AT PARSE, because the acta
+        // schema forbids null at refusal.code and refusal.ledgerEventRef; asserted first (an added refusal path). The
+        // record is then loaded with a plain Jackson reader (time module only, the same values), so the format gate,
+        // offline verify and chain audit assertions below run unchanged on a record that reaches them another way.
+        String json = resource("acta-code-null-asset-empty-ref-null.json");
+        IllegalArgumentException parseRefusal = assertThrows(IllegalArgumentException.class,
+                () -> ActaJson.fromJson(json), "fires: the parse must refuse the explicit null at refusal.code");
+        assertTrue(parseRefusal.getMessage().startsWith("ACTA_JSON_TYPE_MISMATCH")
+                && parseRefusal.getMessage().contains("refusal.code"), parseRefusal.getMessage());
+        ActaRecord acta = new com.fasterxml.jackson.databind.ObjectMapper()
+                .registerModule(new com.fasterxml.jackson.datatype.jsr310.JavaTimeModule())
+                .readValue(json, ActaRecord.class);
         byte[] key = Base64.getDecoder().decode(resource("public-key-x509.b64"));
         assertNotNull(acta.refusal(), "fixture guard: the frozen acta carries refusal facts");
         assertNull(acta.refusal().code(), "fixture guard: code null");

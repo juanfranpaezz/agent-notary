@@ -207,7 +207,61 @@ public final class ActaJson {
         if (refusalKeyRefusal != null) {
             throw new IllegalArgumentException(refusalKeyRefusal);
         }
+        String explicitNull = explicitNullRefusalOrNull(document, "");
+        if (explicitNull != null) {
+            throw new IllegalArgumentException(explicitNull);
+        }
         return record;
+    }
+
+    /**
+     * The only positions where the acta schema (schemas/current/fidez-acta.schema.json and the schemas it references)
+     * allows JSON null, as dotted paths. No array item and nothing below an array is nullable there, so a concrete path
+     * with an index never matches. ActaStrictParseSchemaAgreementTest (notary-app) sets every position it reaches to
+     * null and requires the schema and this list to agree in both directions.
+     */
+    static final java.util.Set<String> NULLABLE_POSITIONS = java.util.Set.of(
+            "railTimestampOrNull", "railConfirmationOrNull", "approvalOrNull", "bodyErasedAt", "clientActionRefOrNull",
+            "event.railReference", "event.agentIntentHash", "mandateSnapshot.approvalRequiredThresholdMinor",
+            "approvalOrNull.validUntil", "approvalOrNull.approvalSignatureBase64");
+
+    /**
+     * 2026-10-06, the open item of the A1/A2 round: an explicit JSON null on a field the acta schema marks non-nullable
+     * was read as the field's default (0 for an amount or a balance, an empty list, a null object), so a signed acta
+     * whose value was 0 (or an empty list) re-hashed to the signed value and verified OVERALL PASS after the value was
+     * replaced by null, while the schema rejects the document: the file a human reads and the value the signature
+     * covers differed. Measured at 082df43: 6 such signed actas. An explicit null is now refused everywhere except at
+     * {@link #NULLABLE_POSITIONS}. Runs after the v4 control-key and refusal-key guards, which keep their own codes.
+     */
+    static String explicitNullRefusalOrNull(JsonNode node, String at) {
+        if (node.isObject()) {
+            java.util.Iterator<java.util.Map.Entry<String, JsonNode>> fields = node.fields();
+            while (fields.hasNext()) {
+                java.util.Map.Entry<String, JsonNode> field = fields.next();
+                String path = at.isEmpty() ? field.getKey() : at + "." + field.getKey();
+                String refusal = field.getValue().isNull()
+                        ? (NULLABLE_POSITIONS.contains(path) ? null : nullRefusal(path))
+                        : explicitNullRefusalOrNull(field.getValue(), path);
+                if (refusal != null) {
+                    return refusal;
+                }
+            }
+        } else if (node.isArray()) {
+            for (int i = 0; i < node.size(); i++) {
+                String path = at + "." + i;
+                String refusal = node.get(i).isNull() ? nullRefusal(path) : explicitNullRefusalOrNull(node.get(i), path);
+                if (refusal != null) {
+                    return refusal;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String nullRefusal(String path) {
+        return TYPE_MISMATCH_CODE + ": the value at " + path + " is null, and the acta schema does not allow null there. "
+                + "A reader that took the null as the field's default (0 for an amount or a balance, an empty list, "
+                + "no object) would verify a value the file does not show, so the document is refused.";
     }
 
     /**

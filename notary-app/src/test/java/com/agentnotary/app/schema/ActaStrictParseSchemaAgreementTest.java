@@ -45,9 +45,14 @@ import org.junit.jupiter.api.Test;
  * only if Java refuses it (parse refusal, format gate refusal, or offline verify FAIL). The type cases are DERIVED
  * from the schemas: every scalar the acta schema (and the schemas it references) types as integer, string, date-time
  * string or boolean, and that is present in one of the three base documents, is rewritten to each shape the schema
- * rejects (and, for integers, to the integral-valued float the schema accepts). Explicit null on a non-nullable field
- * is measured and printed (NULL-MEASURE lines) but is not asserted: it is outside A1/A2 except for the
- * {@code refusal} key. Keys are generated in the test.
+ * rejects (and, for integers, to the integral-valued float the schema accepts).
+ *
+ * <p>2026-10-06, explicit null (asserted; it was only measured before): EVERY position the schema walk reaches in the
+ * three documents (scalars, objects, arrays, array items) is also set to JSON null. Where the schema forbids null, the
+ * schema rejects and Java must refuse AT PARSE (the null was read as the signed default, 0, and 4 signed actas verified
+ * PASS at 082df43). Where the schema allows null, the schema accepts and Java must not refuse at parse or gate (a
+ * signed document may then fail its signature, which is the signature at work, not a null refusal). Keys are generated
+ * in the test.
  */
 class ActaStrictParseSchemaAgreementTest {
 
@@ -182,6 +187,67 @@ class ActaStrictParseSchemaAgreementTest {
         }
     }
 
+    /** A position (object property value or array item) the schema walk reaches, for the explicit-null cases. */
+    private record NullTarget(String pointer, String kind, boolean nullable) {
+    }
+
+    private static String kindOf(JsonNode s, JsonNode doc) {
+        Set<String> t = types(s);
+        if (doc.isObject() || t.contains("object")) {
+            return "object";
+        }
+        if (doc.isArray() || t.contains("array")) {
+            return "array";
+        }
+        if (t.contains("integer")) {
+            return "integer";
+        }
+        if (t.contains("boolean")) {
+            return "boolean";
+        }
+        if (t.contains("string") || s.has("enum")) {
+            return "date-time".equals(s.path("format").asText()) ? "date-time" : "string";
+        }
+        return "other";
+    }
+
+    /** Every position below the root, with whether its schema (type list or an anyOf null branch) allows null. */
+    private static void nullTargets(JsonNode schema, JsonNode doc, String ptr, List<NullTarget> out) {
+        JsonNode s = deref(schema);
+        boolean nullable = types(s).contains("null");
+        if (s.has("anyOf")) {
+            JsonNode nonNull = null;
+            for (JsonNode branch : s.get("anyOf")) {
+                JsonNode b = deref(branch);
+                if (types(b).equals(Set.of("null"))) {
+                    nullable = true;
+                } else if (nonNull == null) {
+                    nonNull = b;
+                }
+            }
+            if (nonNull != null) {
+                s = nonNull;
+            }
+        }
+        if (!ptr.isEmpty()) {
+            out.add(new NullTarget(ptr, kindOf(s, doc), nullable));
+        }
+        if (doc.isObject()) {
+            JsonNode props = s.path("properties");
+            List<String> names = new ArrayList<>();
+            doc.fieldNames().forEachRemaining(names::add);
+            for (String f : names) {
+                if (props.has(f)) {
+                    nullTargets(props.get(f), doc.get(f), ptr + "/" + f, out);
+                }
+            }
+        } else if (doc.isArray()) {
+            for (int i = 0; i < doc.size(); i++) {
+                nullTargets(s.path("items"), doc.get(i), ptr + "/" + i, out);
+            }
+        }
+    }
+
     private static Map<String, JsonNode> rejectedShapes(Leaf l) {
         Map<String, JsonNode> m = new LinkedHashMap<>();
         switch (l.kind()) {
@@ -298,6 +364,9 @@ class ActaStrictParseSchemaAgreementTest {
 
         Map<String, Integer> kinds = new LinkedHashMap<>();
         Set<String> leafPaths = new java.util.TreeSet<>();
+        Map<String, Integer> nullKinds = new LinkedHashMap<>();
+        Set<String> nullPaths = new java.util.TreeSet<>();
+        List<String> nullNotRefusedAtParse = new ArrayList<>();
         for (Map.Entry<String, ObjectNode> d : docs.entrySet()) {
             List<Leaf> leaves = new ArrayList<>();
             walk(d.getKey(), schemaFile(FidezSchemas.ACTA), d.getValue(), "", leaves);
@@ -321,26 +390,47 @@ class ActaStrictParseSchemaAgreementTest {
                         disagreements.add(label + " schema=" + sv + " java=" + j);
                     }
                 }
-                if (!l.nullable() && !l.value().isNull()) {
-                    String json = set(d.getValue(), l.pointer(), NullNode.getInstance());
-                    int sv = schemaViolations(json);
-                    String j = java(json);
-                    boolean agree = (sv > 0) == javaRefuses(j, signed);
-                    if (!agree) {
-                        nullDisagreements++;
-                    }
-                    System.out.println("NULL-MEASURE|" + agree + "|" + d.getKey() + " " + l.pointer()
-                            + "|schema=" + sv + "|java=" + j);
+            }
+            // Explicit null, every reached position (2026-10-06).
+            List<NullTarget> targets = new ArrayList<>();
+            nullTargets(schemaFile(FidezSchemas.ACTA), d.getValue(), "", targets);
+            for (NullTarget t : targets) {
+                String json = set(d.getValue(), t.pointer(), NullNode.getInstance());
+                int sv = schemaViolations(json);
+                String j = java(json);
+                // Non-nullable: the same comparison as the type cases. Nullable: parse and gate level only.
+                boolean agree = (sv > 0) == javaRefuses(j, signed && !t.nullable());
+                cases++;
+                nullKinds.merge(t.nullable() ? "nullable-control" : t.kind(), 1, Integer::sum);
+                nullPaths.add(t.pointer().replaceAll("/\\d+", "/[]") + " (" + t.kind()
+                        + (t.nullable() ? ", nullable" : "") + ")");
+                String label = d.getKey() + " " + t.pointer() + " null";
+                System.out.println("NULL|" + agree + "|" + label + "|schema=" + sv + "|java=" + j);
+                if (!agree) {
+                    nullDisagreements++;
+                    disagreements.add(label + " schema=" + sv + " java=" + j);
+                }
+                if (!t.nullable() && !j.startsWith("REJECT-PARSE")) {
+                    nullNotRefusedAtParse.add(label + " java=" + j);
                 }
             }
         }
         System.out.println("LEAF-PATHS|" + leafPaths.size() + "|" + leafPaths);
+        System.out.println("NULL-PATHS|" + nullPaths.size() + "|" + nullPaths);
         System.out.println("SUMMARY|cases=" + cases + "|disagreements=" + disagreements.size() + "|kinds=" + kinds
-                + "|null-measure-disagreements(not asserted)=" + nullDisagreements);
+                + "|null-kinds=" + nullKinds + "|null-disagreements=" + nullDisagreements
+                + "|non-nullable-null-not-refused-at-parse=" + nullNotRefusedAtParse.size());
         writeCliFixtures(pay, ref);
         assertTrue(kinds.getOrDefault("integer", 0) >= 20 && kinds.getOrDefault("string", 0) >= 20
                 && kinds.getOrDefault("date-time", 0) >= 5 && kinds.getOrDefault("boolean", 0) >= 4,
                 "anti-inert: the schema walk must reach every kind, got " + kinds);
+        assertTrue(nullKinds.getOrDefault("integer", 0) >= 20 && nullKinds.getOrDefault("string", 0) >= 20
+                && nullKinds.getOrDefault("date-time", 0) >= 5 && nullKinds.getOrDefault("boolean", 0) >= 4
+                && nullKinds.getOrDefault("object", 0) >= 5 && nullKinds.getOrDefault("array", 0) >= 4
+                && nullKinds.getOrDefault("nullable-control", 0) >= 5,
+                "anti-inert: the null cases must reach every kind and both directions, got " + nullKinds);
+        assertTrue(nullNotRefusedAtParse.isEmpty(), nullNotRefusedAtParse.size()
+                + " explicit nulls on non-nullable positions were not refused at parse: " + nullNotRefusedAtParse);
         assertTrue(disagreements.isEmpty(), disagreements.size() + " of " + cases + " cases disagree: "
                 + disagreements);
     }
@@ -364,6 +454,16 @@ class ActaStrictParseSchemaAgreementTest {
         Files.writeString(out.resolve("refusal-amount-1300000.5.json"),
                 set(ref, "/refusal/attemptedAmountMinor", DecimalNode.valueOf(new BigDecimal("1300000.5"))),
                 StandardCharsets.UTF_8);
+        // 2026-10-06: the 4 signed actas whose 0 replaced by null verified PASS at 082df43, plus the genuine refusal.
+        Files.writeString(out.resolve("refusal-genuine.json"), ref.toString(), StandardCharsets.UTF_8);
+        Files.writeString(out.resolve("payment-creditPreBalance-null.json"),
+                set(pay, "/ledgerEffect/creditPreBalanceMinor", NullNode.getInstance()), StandardCharsets.UTF_8);
+        Files.writeString(out.resolve("refusal-event-amount-null.json"),
+                set(ref, "/event/amountMinor", NullNode.getInstance()), StandardCharsets.UTF_8);
+        Files.writeString(out.resolve("refusal-creditPreBalance-null.json"),
+                set(ref, "/ledgerEffect/creditPreBalanceMinor", NullNode.getInstance()), StandardCharsets.UTF_8);
+        Files.writeString(out.resolve("refusal-creditPostBalance-null.json"),
+                set(ref, "/ledgerEffect/creditPostBalanceMinor", NullNode.getInstance()), StandardCharsets.UTF_8);
         // The acta-verify CLI key-file format (public key only).
         String pem = "-----BEGIN AGENT NOTARY PUBLIC KEY-----\nAlgorithm: ML-DSA-65\n"
                 + Base64.getEncoder().encodeToString(PUB) + "\n-----END AGENT NOTARY PUBLIC KEY-----\n";
