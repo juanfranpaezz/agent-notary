@@ -247,17 +247,20 @@ public final class ActaJson {
      * Verifier 2026-10-06 action A2: an absent required key was read as the field default (0, false, an empty list,
      * null), so a signed acta whose value WAS that default re-hashed clean and verified OVERALL PASS without the key
      * while the schema rejects the document (23 signed documents in the verifier cross-check). Checked on the document
-     * BEFORE the record parse, so the refusal names the key. Applies to v4, v5 and a document that does not declare its
-     * version; an acta declaring an older version is governed by its frozen schema and refused by the format gate, so
-     * it is left to that gate exactly as before.
+     * BEFORE the record parse, so the refusal names the key. Applies to an acta that declares v4 or v5; one declaring
+     * an older version, or none, is governed by its frozen schema and refused by name by the format gate, so it is
+     * left to that gate exactly as before.
      */
     static String missingRequiredKeyRefusalOrNull(JsonNode document) {
         if (document == null || !document.isObject()) {
             return null;   // the full parse reports it with its own code
         }
         JsonNode version = document.get("actaFormatVersion");
-        if (version != null && version.isTextual() && !ActaCanonical.ACTA_FORMAT_VERSION.equals(version.asText())
-                && !ActaCanonical.ACTA_FORMAT_VERSION_V5.equals(version.asText())) {
+        if (version == null || !version.isTextual() || (!ActaCanonical.ACTA_FORMAT_VERSION.equals(version.asText())
+                && !ActaCanonical.ACTA_FORMAT_VERSION_V5.equals(version.asText()))) {
+            // Not a v4/v5 acta: an older version, or none (the superseded formats before the version key). The format
+            // gate refuses those BY NAME after the parse (ActaTamperAdversarialTest, ChainAuditorAdversarialTest), so
+            // they are left to it exactly as before.
             return null;
         }
         return missingRequiredKey(document, "", "");

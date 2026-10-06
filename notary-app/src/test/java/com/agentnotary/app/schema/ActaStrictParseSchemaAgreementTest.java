@@ -563,7 +563,9 @@ class ActaStrictParseSchemaAgreementTest {
                 ((ObjectNode) (k[0].isEmpty() ? copy : copy.at(k[0]))).remove(k[1]);
                 boolean required = k[2].equals("required");
                 cases.put(d.getKey() + " " + k[0] + "/" + k[1] + " absent", new String[] {
-                        required ? "absent-required" : "absent-optional", copy.toString(), String.valueOf(required)});
+                        required ? "absent-required" : "absent-optional", copy.toString(),
+                        // no version key: the format gate refuses it by name (pre-existing contract), not the parse
+                        String.valueOf(required && !(k[0].isEmpty() && k[1].equals("actaFormatVersion")))});
             }
             for (String list : uniqueLists) {
                 JsonNode items = doc.path("mandateSnapshot").path(list);

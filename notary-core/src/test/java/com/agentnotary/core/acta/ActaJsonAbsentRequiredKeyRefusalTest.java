@@ -63,6 +63,15 @@ class ActaJsonAbsentRequiredKeyRefusalTest {
                 }
                 removals++;
                 String label = d.getKey() + " " + k[0] + "/" + k[1];
+                if (k[0].isEmpty() && k[1].equals("actaFormatVersion")) {
+                    // No version key = the superseded pre-version formats: the format gate refuses it BY NAME
+                    // (pre-existing contract, ActaTamperAdversarialTest and ChainAuditorAdversarialTest).
+                    ActaRecord parsed = ActaJson.fromJson(removed(d.getValue(), k[0], k[1]));
+                    if (ActaCanonical.formatRejectionReasonOrNull(parsed) == null) {
+                        notRefused.add(label + " parsed and passed the format gate");
+                    }
+                    continue;
+                }
                 try {
                     ActaJson.fromJson(removed(d.getValue(), k[0], k[1]));
                     notRefused.add(label + " parsed");
