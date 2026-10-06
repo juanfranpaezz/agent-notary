@@ -1,11 +1,26 @@
 package com.agentnotary.core.acta;
 
 import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.databind.cfg.CoercionAction;
+import com.fasterxml.jackson.databind.cfg.CoercionInputShape;
+import com.fasterxml.jackson.databind.deser.std.StdScalarDeserializer;
+import com.fasterxml.jackson.databind.exc.MismatchedInputException;
+import com.fasterxml.jackson.databind.module.SimpleModule;
+import com.fasterxml.jackson.databind.type.LogicalType;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.fasterxml.jackson.datatype.jsr310.deser.InstantDeserializer;
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.time.Instant;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /** The one Jackson configuration used to write and read an acta, shared by the app and the CLI. */
 public final class ActaJson {
@@ -29,8 +44,102 @@ public final class ActaJson {
         // the verifier PASS was a statement about the fields it knew, never about the file it was
         // handed, and nothing said so. An unknown property is now a parse REFUSAL.
         mapper.enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+        // Verifier 2026-10-05 D2 (action A2): Jackson COERCED values the acta schema rejects. A payment signed
+        // for 70000 whose file read 70000.5 (truncated) or "70000" (a string) re-hashed to the signed value and
+        // verified PASS: the receipt a human reads and the value the signature covers differed, one file with
+        // two meanings, the class B17 refuses for duplicate keys. The parse is now strict where the schema is:
+        // text fields take JSON strings only, boolean fields JSON booleans only, integer fields JSON numbers whose
+        // value is an exact integer that fits the field (70000.0 is accepted: JSON Schema 2020-12 counts it as
+        // the integer 70000, one meaning), date-time fields date-time strings only (no epoch numbers).
+        mapper.coercionConfigFor(LogicalType.Textual)
+                .setCoercion(CoercionInputShape.Integer, CoercionAction.Fail)
+                .setCoercion(CoercionInputShape.Float, CoercionAction.Fail)
+                .setCoercion(CoercionInputShape.Boolean, CoercionAction.Fail);
+        mapper.coercionConfigFor(LogicalType.Boolean)
+                .setCoercion(CoercionInputShape.Integer, CoercionAction.Fail)
+                .setCoercion(CoercionInputShape.Float, CoercionAction.Fail)
+                .setCoercion(CoercionInputShape.String, CoercionAction.Fail);
+        mapper.registerModule(strictScalars());
         mapper.enable(SerializationFeature.INDENT_OUTPUT);
         return mapper;
+    }
+
+    /** Registered AFTER JavaTimeModule, so its Instant deserializer wins. Null and absent keep the pre-A2 meaning
+     *  (0 for a primitive, null for a wrapper); only the JSON TYPE of a present value is tightened. */
+    private static SimpleModule strictScalars() {
+        SimpleModule module = new SimpleModule("acta-strict-scalars");
+        module.addDeserializer(long.class, new StrictIntegral<>(long.class, BigInteger::longValueExact, 0L));
+        module.addDeserializer(Long.class, new StrictIntegral<>(Long.class, BigInteger::longValueExact, null));
+        module.addDeserializer(int.class, new StrictIntegral<>(int.class, BigInteger::intValueExact, 0));
+        module.addDeserializer(Integer.class, new StrictIntegral<>(Integer.class, BigInteger::intValueExact, null));
+        module.addDeserializer(Instant.class, new StrictInstant());
+        return module;
+    }
+
+    /** An integer field: a JSON number whose exact decimal value is an integer in the field's range. */
+    private static final class StrictIntegral<T extends Number> extends StdScalarDeserializer<T> {
+        private final transient Function<BigInteger, T> exact;
+        private final T nullValue;
+
+        StrictIntegral(Class<T> type, Function<BigInteger, T> exact, T nullValue) {
+            super(type);
+            this.exact = exact;
+            this.nullValue = nullValue;
+        }
+
+        @Override
+        @SuppressWarnings("unchecked")
+        public T deserialize(JsonParser p, DeserializationContext ctxt) throws IOException {
+            BigDecimal value;
+            if (p.hasToken(JsonToken.VALUE_NUMBER_INT)) {
+                value = new BigDecimal(p.getBigIntegerValue());
+            } else if (p.hasToken(JsonToken.VALUE_NUMBER_FLOAT)) {
+                value = p.getDecimalValue();
+            } else {
+                return (T) ctxt.handleUnexpectedToken(handledType(), p);
+            }
+            try {
+                return exact.apply(value.toBigIntegerExact());
+            } catch (ArithmeticException e) {
+                return (T) ctxt.handleWeirdNumberValue(handledType(), value,
+                        "not an exact integer in the range of the field");
+            }
+        }
+
+        @Override
+        public T getNullValue(DeserializationContext ctxt) {
+            return nullValue;
+        }
+
+        @Override
+        public LogicalType logicalType() {
+            return LogicalType.Integer;
+        }
+    }
+
+    /** A date-time field: a JSON string, and not one the time module would read as an epoch number. */
+    private static final class StrictInstant extends StdScalarDeserializer<Instant> {
+        StrictInstant() {
+            super(Instant.class);
+        }
+
+        @Override
+        public Instant deserialize(JsonParser p, DeserializationContext ctxt) throws IOException {
+            if (!p.hasToken(JsonToken.VALUE_STRING)) {
+                return (Instant) ctxt.handleUnexpectedToken(Instant.class, p);
+            }
+            String text = p.getText().trim();
+            if (!text.isEmpty() && text.chars().allMatch(c -> (c >= '0' && c <= '9') || c == '.' || c == '-')) {
+                return (Instant) ctxt.handleWeirdStringValue(Instant.class, text,
+                        "an epoch number is not a date-time string");
+            }
+            return InstantDeserializer.INSTANT.deserialize(p, ctxt);
+        }
+
+        @Override
+        public LogicalType logicalType() {
+            return LogicalType.DateTime;
+        }
     }
 
     public static String toJson(ActaRecord record) {
@@ -48,6 +157,10 @@ public final class ActaJson {
      *  file contains bytes that no coreHash and no signature cover. */
     public static final String UNKNOWN_FIELD_CODE = "ACTA_JSON_UNKNOWN_FIELD";
 
+    /** Refusal token: a value has a JSON type the acta schema does not allow at that position (verifier
+     *  2026-10-05 D2), so the parser would have converted it and the file would not read as what was signed. */
+    public static final String TYPE_MISMATCH_CODE = "ACTA_JSON_TYPE_MISMATCH";
+
     public static ActaRecord fromJson(String json) {
         ActaRecord record;
         JsonNode document;
@@ -63,6 +176,15 @@ public final class ActaJson {
                     + "a newer actaFormatVersion and must be verified by that build verifier: this one "
                     + "signs and verifies " + ActaCanonical.ACTA_FORMAT_VERSION + " and "
                     + ActaCanonical.ACTA_FORMAT_VERSION_V5 + " only. Original parser "
+                    + "message: " + e.getOriginalMessage(), e);
+        } catch (MismatchedInputException e) {
+            String at = e.getPath().stream()
+                    .map(r -> r.getFieldName() != null ? r.getFieldName() : String.valueOf(r.getIndex()))
+                    .collect(Collectors.joining("."));
+            throw new IllegalArgumentException(TYPE_MISMATCH_CODE + ": the value at " + at + " has a JSON type the "
+                    + "acta schema does not allow there. A reader that converted it (a string or a fractional "
+                    + "number read as an integer, a number or a boolean read as text, a number read as a date-time) "
+                    + "would verify a value the file does not show, so the document is refused. Original parser "
                     + "message: " + e.getOriginalMessage(), e);
         } catch (com.fasterxml.jackson.core.JsonParseException e) {
             String m = e.getOriginalMessage() == null ? "" : e.getOriginalMessage();
