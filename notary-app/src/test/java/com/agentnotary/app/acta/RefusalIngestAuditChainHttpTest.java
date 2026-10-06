@@ -153,6 +153,21 @@ class RefusalIngestAuditChainHttpTest {
         assertOneMoreLink(before, audit(principal));
     }
 
+    /** F-1 (2026-10-06): FidezClient.submitAction checks every outgoing request against the SDK copy of
+     *  fidez-action-event-request.schema.json. The refusal body the RUNNING notary accepts (201) must pass that
+     *  schema, or SDK users cannot send refusals. The schema's refusal property is checked against this body. */
+    @Test
+    void aRefusalBodyTheNotaryAcceptsPassesTheSdkRequestSchema() throws Exception {
+        String principal = "refusal-corp-f1";
+        String mandate = register(principal, false);
+        String body = refusalBody(mandate, "vendor-f1", "proposal:7:refusal:f1", "OVER_DAILY_CAP", ATTEMPTED,
+                "ledger-evt-f1", Instant.now().toString());
+        HttpResponse<String> r = send("/api/actions", body, principal);
+        assertEquals(201, r.statusCode(), r.body());
+        assertEquals(List.of(), com.agentnotary.sdk.FidezSchemas.violations(
+                com.agentnotary.sdk.FidezSchemas.ACTION_EVENT_REQUEST, body), "the accepted refusal body: " + body);
+    }
+
     /** C2: control-free mandate (N23): still v5, still chained, still intact. */
     @Test
     void refusalUnderControlFreeMandateIsV5AndChained() throws Exception {

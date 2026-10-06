@@ -151,6 +151,20 @@
         "null"
       ],
       "minLength": 1
+    },
+    "refusal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "attemptedAmountMinor", "attemptedAsset", "ledgerEventRef"],
+      "properties": {
+        "code": { "type": "string", "minLength": 1 },
+        "attemptedAmountMinor": { "type": "integer", "minimum": 1 },
+        "attemptedAsset": { "type": "string", "minLength": 1 },
+        "ledgerEventRef": { "type": "string", "minLength": 1 }
+      },
+      "$comment": "RE-DERIVED 2026-10-06 (F-1) from the server: the record com.agentnotary.app.ingest.ActionEventRequest.RefusalRequest (P3-F-2, these four fields; the notary omits the key when it is null, so it never sends null), the 400 rule RefusalFacts.isRefusal (non-empty code, asset and ledgerEventRef, attemptedAmountMinor >= 1, only with actionType refusal and amountMinor 0: the top-level if/then below) and the acta schema's own refusal definition, into which the notary copies these facts. Checked against a body the RUNNING notary accepted: RefusalIngestAuditChainHttpTest.aRefusalBodyTheNotaryAcceptsPassesTheSdkRequestSchema."
     }
-  }
+  },
+  "if": { "required": ["refusal"] },
+  "then": { "properties": { "actionType": { "const": "refusal" }, "amountMinor": { "const": 0 } } }
 }
