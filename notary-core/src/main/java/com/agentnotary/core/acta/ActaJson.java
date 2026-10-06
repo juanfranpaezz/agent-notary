@@ -321,7 +321,48 @@ public final class ActaJson {
         if (explicitNull != null) {
             throw new IllegalArgumentException(explicitNull);
         }
+        String duplicateItem = duplicateItemRefusalOrNull(document);
+        if (duplicateItem != null) {
+            throw new IllegalArgumentException(duplicateItem);
+        }
         return record;
+    }
+
+    /** Refusal token: a list the acta schema marks uniqueItems carries one item twice (verifier 2026-10-06, A3). */
+    public static final String DUPLICATE_ITEM_CODE = "ACTA_JSON_DUPLICATE_ITEM";
+
+    /** The mandate snapshot lists the schema marks uniqueItems (fidez-mandate-snapshot.schema.json). */
+    static final java.util.List<String> UNIQUE_ITEM_LISTS = java.util.List.of("allowedCurrencies",
+            "counterpartyAllowList", "counterpartyDenyList", "approverAllowList");
+
+    /**
+     * Verifier 2026-10-06 action A3: a duplicated item in a uniqueItems list collapsed into the parsed Set, so a signed
+     * acta re-hashed clean and verified OVERALL PASS while the schema rejects the document and the file shows a list
+     * that no hash and no signature cover. Checked on the document, where the duplicate is still visible.
+     */
+    static String duplicateItemRefusalOrNull(JsonNode document) {
+        JsonNode snapshot = document.get("mandateSnapshot");
+        if (snapshot == null || !snapshot.isObject()) {
+            return null;
+        }
+        for (String list : UNIQUE_ITEM_LISTS) {
+            JsonNode items = snapshot.get(list);
+            if (items == null || !items.isArray()) {
+                continue;
+            }
+            java.util.Set<JsonNode> seen = new java.util.HashSet<>();
+            for (JsonNode item : items) {
+                if (!seen.add(item)) {
+                    String shown = item.toString();
+                    return DUPLICATE_ITEM_CODE + ": mandateSnapshot." + list + " carries the item "
+                            + (shown.length() > 64 ? shown.substring(0, 64) + "..." : shown) + " more than once. The "
+                            + "acta schema requires distinct items there (uniqueItems) and the parse keeps a set, so "
+                            + "the file would show a list that no hash and no signature cover. The document is refused "
+                            + "rather than read as the shorter list.";
+                }
+            }
+        }
+        return null;
     }
 
     /**
