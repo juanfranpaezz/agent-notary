@@ -172,7 +172,106 @@ public final class ActaJson {
      *  2026-10-05 D2), so the parser would have converted it and the file would not read as what was signed. */
     public static final String TYPE_MISMATCH_CODE = "ACTA_JSON_TYPE_MISMATCH";
 
+    /** Refusal token: the document lacks a key the acta schema marks required (verifier 2026-10-06, action A2). */
+    public static final String MISSING_REQUIRED_KEY_CODE = "ACTA_JSON_MISSING_REQUIRED_KEY";
+
+    /**
+     * The keys the acta schema (schemas/current/fidez-acta.schema.json and the schemas it references) lists as required
+     * at each object position, by dotted path ("*" = any item of an array). Conditional requirements (the v5 controls
+     * and the refusal facts) are not listed: the format gate and the signature refuse those documents.
+     * ActaJsonAbsentRequiredKeyRefusalTest (notary-core) derives the same lists from the schema files and
+     * ActaStrictParseSchemaAgreementTest (notary-app) compares the behaviour with the schema validator.
+     */
+    static final java.util.Map<String, java.util.List<String>> REQUIRED_KEYS = java.util.Map.of(
+            "", java.util.List.of("actaId", "notaryTimestamp", "railTimestampOrNull", "mandateSnapshot", "event",
+                    "railConfirmationOrNull", "approvalOrNull", "cumulativeDayTotalMinorIncludingThis", "ledgerEffect",
+                    "maxTimestampSkewSeconds", "verdicts", "previousHash", "coreHash", "hash", "signatureAlgorithm",
+                    "signatureBase64", "notaryPublicKeyBase64", "evidenceGrade", "chainSeq", "actaFormatVersion",
+                    "approvalFirstUse", "railTransactionFirstUse", "actaSalt", "evidenceSource", "bodyErasedAt",
+                    "clientActionRefOrNull"),
+            "mandateSnapshot", java.util.List.of("mandateId", "version", "perTransactionMaxMinor", "perDayMaxMinor",
+                    "allowedCurrencies", "counterpartyAllowList", "counterpartyDenyList",
+                    "approvalRequiredThresholdMinor", "validFrom", "validUntil", "principalId", "approverAllowList"),
+            "refusal", java.util.List.of("code", "attemptedAmountMinor", "attemptedAsset", "ledgerEventRef"),
+            "event", java.util.List.of("actionType", "counterpartyId", "amountMinor", "currency", "railReference",
+                    "agentIntentHash", "occurredAt"),
+            "railConfirmationOrNull", java.util.List.of("railTransactionId", "amountMinor", "currency",
+                    "counterpartyId"),
+            "approvalOrNull", java.util.List.of("approvalId", "approverId", "approvedAt", "validUntil", "mandateId",
+                    "mandateVersion", "counterpartyId", "amountMinor", "currency", "approvalSignatureBase64"),
+            "ledgerEffect", java.util.List.of("debitAccountRef", "creditAccountRef", "debitPreBalanceMinor",
+                    "debitPostBalanceMinor", "creditPreBalanceMinor", "creditPostBalanceMinor"),
+            "ledgerEffect.debitAccountRef", java.util.List.of("scope", "idRef", "currency"),
+            "ledgerEffect.creditAccountRef", java.util.List.of("scope", "idRef", "currency"),
+            "verdicts.*", java.util.List.of("rule", "pass", "code", "detail"));
+
+    /**
+     * Verifier 2026-10-06 action A2: an absent required key was read as the field default (0, false, an empty list,
+     * null), so a signed acta whose value WAS that default re-hashed clean and verified OVERALL PASS without the key
+     * while the schema rejects the document (23 signed documents in the verifier cross-check). Checked on the document
+     * BEFORE the record parse, so the refusal names the key. Applies to v4, v5 and a document that does not declare its
+     * version; an acta declaring an older version is governed by its frozen schema and refused by the format gate, so
+     * it is left to that gate exactly as before.
+     */
+    static String missingRequiredKeyRefusalOrNull(JsonNode document) {
+        if (document == null || !document.isObject()) {
+            return null;   // the full parse reports it with its own code
+        }
+        JsonNode version = document.get("actaFormatVersion");
+        if (version != null && version.isTextual() && !ActaCanonical.ACTA_FORMAT_VERSION.equals(version.asText())
+                && !ActaCanonical.ACTA_FORMAT_VERSION_V5.equals(version.asText())) {
+            return null;
+        }
+        return missingRequiredKey(document, "", "");
+    }
+
+    private static String missingRequiredKey(JsonNode node, String at, String shape) {
+        if (node.isObject()) {
+            java.util.List<String> required = REQUIRED_KEYS.get(shape);
+            if (required != null) {
+                for (String key : required) {
+                    if (!node.has(key)) {
+                        return MISSING_REQUIRED_KEY_CODE + ": the acta has no key " + key + " at "
+                                + (at.isEmpty() ? "the top level" : at) + ", and the acta schema requires it there. A "
+                                + "reader that took the absent key as its default (0, false, an empty list, null) would "
+                                + "verify a value the file does not show, so the document is refused.";
+                    }
+                }
+            }
+            java.util.Iterator<java.util.Map.Entry<String, JsonNode>> fields = node.fields();
+            while (fields.hasNext()) {
+                java.util.Map.Entry<String, JsonNode> field = fields.next();
+                String refusal = missingRequiredKey(field.getValue(),
+                        at.isEmpty() ? field.getKey() : at + "." + field.getKey(),
+                        shape.isEmpty() ? field.getKey() : shape + "." + field.getKey());
+                if (refusal != null) {
+                    return refusal;
+                }
+            }
+        } else if (node.isArray()) {
+            for (int i = 0; i < node.size(); i++) {
+                String refusal = missingRequiredKey(node.get(i), at + "." + i, shape + ".*");
+                if (refusal != null) {
+                    return refusal;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static JsonNode treeOrNull(String json) {
+        try {
+            return MAPPER.readTree(json);
+        } catch (Exception e) {
+            return null;   // the full parse below reports it with its own code
+        }
+    }
+
     public static ActaRecord fromJson(String json) {
+        String missingKey = missingRequiredKeyRefusalOrNull(treeOrNull(json));
+        if (missingKey != null) {
+            throw new IllegalArgumentException(missingKey);
+        }
         ActaRecord record;
         JsonNode document;
         try {
