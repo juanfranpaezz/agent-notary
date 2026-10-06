@@ -435,6 +435,209 @@ class ActaStrictParseSchemaAgreementTest {
                 + disagreements);
     }
 
+    // ------------------------------------------------------------------ 2026-10-06: verifier actions A1-A4, via A6
+
+    private static final String RAW = "@@A6_RAW_NUMBER@@";
+    private static final java.util.concurrent.atomic.AtomicInteger SCHEMA_THREW =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.ExecutorService BOUNDED =
+            java.util.concurrent.Executors.newCachedThreadPool(r -> {
+                Thread t = new Thread(r, "a6-bounded-java-verdict");
+                t.setDaemon(true);
+                return t;
+            });
+
+    /** A signed v4 payment with a rail confirmation, a human approval and every uniqueItems list non-empty (the
+     *  verifier's cross-check DANGER rows for duplicates and approval/rail date-times were on such a document). */
+    private static ActaRecord v4RailApproval() {
+        MandateSnapshot m = new MandateSnapshot("m-agree-v4", 2, "pr-agree", 900_000L, 4_000_000L, Set.of("USD", "EUR"),
+                Set.of("seller-agree", "other-agree"), Set.of("bad-agree"), 50_000L, Set.of("cfo"), FROM, UNTIL,
+                null, null, null, null, null, null, null, null, null);
+        ActionEventCore e = new ActionEventCore("payment", "seller-agree", 70_000L, "USD", "rr-v4", "in-v4", OCC);
+        com.agentnotary.core.model.RailConfirmation rail =
+                new com.agentnotary.core.model.RailConfirmation("rt-v4", 70_000L, "USD", "seller-agree");
+        com.agentnotary.core.model.HumanApproval approval = new com.agentnotary.core.model.HumanApproval("ap-v4", "cfo",
+                Instant.parse("2026-10-05T17:00:00Z"), Instant.parse("2026-10-06T17:00:00Z"), "m-agree-v4", 2,
+                "seller-agree", 70_000L, "USD", "QUJD");
+        LedgerEffect fx = new LedgerEffect(LedgerAccountRef.principal("pr-agree", "USD"),
+                LedgerAccountRef.counterparty("seller-agree", "USD"), 5_000_000L, 4_930_000L, 0L, 70_000L);
+        return ActaBuilder.build("acta-5a5a5a5a-0000-4000-8000-0000000000c4", NOW, Instant.parse("2026-10-05T17:59:30Z"),
+                m, e, rail, approval, 70_000L, fx, 86_400L, ActaCanonical.GENESIS_HASH, 1L, new BcMlDsaSigner(KEYS),
+                true, true, "c4".repeat(32), ActaCanonical.EVIDENCE_SOURCE_CLIENT_SUPPLIED, "proposal:agree:v4",
+                null, null, null, null, null, null);
+    }
+
+    private static JsonNode objectBranch(JsonNode schema) {
+        JsonNode s = deref(schema);
+        if (s.has("anyOf")) {
+            for (JsonNode branch : s.get("anyOf")) {
+                JsonNode b = deref(branch);
+                if (!types(b).equals(Set.of("null"))) {
+                    return b;
+                }
+            }
+        }
+        return s;
+    }
+
+    /** Every {object pointer, key present there, "required" (the schema's own required list) or "optional"}. */
+    private static void presentKeys(JsonNode schema, JsonNode doc, String ptr, List<String[]> out) {
+        JsonNode s = objectBranch(schema);
+        if (doc.isObject()) {
+            Set<String> required = new HashSet<>();
+            s.path("required").forEach(r -> required.add(r.asText()));
+            JsonNode props = s.path("properties");
+            List<String> names = new ArrayList<>();
+            doc.fieldNames().forEachRemaining(names::add);
+            for (String f : names) {
+                out.add(new String[] {ptr, f, required.contains(f) ? "required" : "optional"});
+                if (props.has(f)) {
+                    presentKeys(props.get(f), doc.get(f), ptr + "/" + f, out);
+                }
+            }
+        } else if (doc.isArray()) {
+            for (int i = 0; i < doc.size(); i++) {
+                presentKeys(s.path("items"), doc.get(i), ptr + "/" + i, out);
+            }
+        }
+    }
+
+    private static boolean schemaRejects(String json) {
+        try {
+            return schemaViolations(json) > 0;
+        } catch (Exception e) {
+            SCHEMA_THREW.incrementAndGet();   // the validator could not read it at all: counted, printed in SUMMARY-A6
+            return true;
+        }
+    }
+
+    /** java(json) on a daemon thread, abandoned after the bound: a hang is a verdict ("HUNG"), not a stuck build. */
+    private static String javaWithin(String json, long millis) {
+        java.util.concurrent.Future<String> f = BOUNDED.submit(() -> java(json));
+        try {
+            return f.get(millis, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException e) {
+            f.cancel(true);
+            return "HUNG>" + millis + "ms";
+        } catch (Exception e) {
+            return "CRASH:" + e.getClass().getSimpleName();
+        }
+    }
+
+    /**
+     * Verifier 2026-10-06 (_verifier-fidez-strict-parsing-2026-10-06) actions A1-A4, asserted here as action A6: four
+     * classes the type and null cases above never generate. On three SIGNED documents (payment v5, refusal v5 and a v4
+     * payment with rail confirmation and approval): every present key removed (absent-key), the first item of every
+     * uniqueItems list duplicated (duplicate-item), every date-time leaf rewritten to RFC 3339 and non-RFC 3339 offset
+     * forms (offset), every integer leaf set to 1e100000000 (huge-exponent, bounded at 2 s per case). The schema
+     * rejects iff Java refuses; a schema-required key that is absent, a duplicate item, a non-RFC 3339 offset and a
+     * huge exponent must be refused AT PARSE; removing an optional key that the schema still accepts may fail the
+     * signature (the value changed), which is counted as signature-at-work, not as a disagreement.
+     */
+    @Test
+    void absentKeysDuplicateItemsOffsetsAndHugeExponentsAgree() throws Exception {
+        Map<String, ObjectNode> docs = new LinkedHashMap<>();
+        docs.put("payment", (ObjectNode) M.readTree(ActaJson.toJson(payment())));
+        docs.put("refusal", (ObjectNode) M.readTree(ActaJson.toJson(refusal())));
+        docs.put("v4-rail-approval", (ObjectNode) M.readTree(ActaJson.toJson(v4RailApproval())));
+        List<String> uniqueLists = new ArrayList<>();
+        schemaFile("fidez-mandate-snapshot.schema.json").path("properties").fields().forEachRemaining(f -> {
+            if (f.getValue().path("uniqueItems").asBoolean(false)) {
+                uniqueLists.add(f.getKey());
+            }
+        });
+        List<String> disagreements = new ArrayList<>();
+        List<String> notRefusedAtParse = new ArrayList<>();
+        Map<String, Integer> classes = new LinkedHashMap<>();
+        int signatureAtWork = 0;
+        boolean hung = false;
+        for (Map.Entry<String, ObjectNode> d : docs.entrySet()) {
+            ObjectNode doc = d.getValue();
+            assertEquals(0, schemaViolations(doc.toString()), "precondition: " + d.getKey() + " is schema-valid");
+            assertEquals("ACCEPT/PASS", java(doc.toString()), "precondition: " + d.getKey() + " verifies PASS");
+            Map<String, String[]> cases = new LinkedHashMap<>();   // label -> {class, json, must refuse at parse}
+            List<String[]> keys = new ArrayList<>();
+            presentKeys(schemaFile(FidezSchemas.ACTA), doc, "", keys);
+            for (String[] k : keys) {
+                ObjectNode copy = doc.deepCopy();
+                ((ObjectNode) (k[0].isEmpty() ? copy : copy.at(k[0]))).remove(k[1]);
+                boolean required = k[2].equals("required");
+                cases.put(d.getKey() + " " + k[0] + "/" + k[1] + " absent", new String[] {
+                        required ? "absent-required" : "absent-optional", copy.toString(), String.valueOf(required)});
+            }
+            for (String list : uniqueLists) {
+                JsonNode items = doc.path("mandateSnapshot").path(list);
+                if (items.isArray() && items.size() > 0) {
+                    ObjectNode copy = doc.deepCopy();
+                    ((ArrayNode) copy.get("mandateSnapshot").get(list)).add(items.get(0).deepCopy());
+                    cases.put(d.getKey() + " /mandateSnapshot/" + list + " duplicate-first-item",
+                            new String[] {"duplicate-item", copy.toString(), "true"});
+                }
+            }
+            List<Leaf> leaves = new ArrayList<>();
+            walk(d.getKey(), schemaFile(FidezSchemas.ACTA), doc, "", leaves);
+            for (Leaf l : leaves) {
+                if (l.kind().equals("date-time") && l.value().isTextual() && l.value().asText().endsWith("Z")) {
+                    String z = l.value().asText();
+                    String stem = z.substring(0, z.length() - 1);
+                    Map<String, String> variants = new LinkedHashMap<>();
+                    for (String off : List.of("+00:00", "+0000", "+00", "-00:00", "", "+00:00:00")) {
+                        variants.put("offset" + (off.isEmpty() ? "-none" : off), stem + off);
+                    }
+                    variants.put("offset+01:00-same-instant", java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME
+                            .format(Instant.parse(z).atOffset(java.time.ZoneOffset.ofHours(1))));
+                    for (Map.Entry<String, String> v : variants.entrySet()) {
+                        cases.put(d.getKey() + " " + l.pointer() + " " + v.getKey(), new String[] {"offset",
+                                set(doc, l.pointer(), TextNode.valueOf(v.getValue())), "if-schema-rejects"});
+                    }
+                }
+            }
+            for (Leaf l : leaves) {
+                if (l.kind().equals("integer") && !l.value().isNull()) {
+                    cases.put(d.getKey() + " " + l.pointer() + " 1e100000000", new String[] {"huge-exponent",
+                            set(doc, l.pointer(), TextNode.valueOf(RAW)).replace("\"" + RAW + "\"", "1e100000000"),
+                            "true"});
+                }
+            }
+            for (Map.Entry<String, String[]> c : cases.entrySet()) {
+                String cls = c.getValue()[0];
+                String json = c.getValue()[1];
+                if (cls.equals("huge-exponent") && hung) {
+                    continue;   // one hang is the verdict; do not pile up threads that cannot be interrupted
+                }
+                boolean schemaRejects = schemaRejects(json);
+                String j = cls.equals("huge-exponent") ? javaWithin(json, 2_000) : java(json);
+                hung |= j.startsWith("HUNG");
+                classes.merge(cls, 1, Integer::sum);
+                boolean agree = schemaRejects == javaRefuses(j, true);
+                if (!agree && !schemaRejects && cls.equals("absent-optional") && j.equals("ACCEPT/FAIL")) {
+                    agree = true;
+                    signatureAtWork++;
+                }
+                boolean mustRefuseAtParse = c.getValue()[2].equals("true")
+                        || (c.getValue()[2].equals("if-schema-rejects") && schemaRejects);
+                System.out.println("A6|" + agree + "|" + cls + "|" + c.getKey() + "|schemaRejects=" + schemaRejects
+                        + "|java=" + j);
+                if (!agree) {
+                    disagreements.add(c.getKey() + " schemaRejects=" + schemaRejects + " java=" + j);
+                }
+                if (mustRefuseAtParse && !j.startsWith("REJECT-PARSE")) {
+                    notRefusedAtParse.add(c.getKey() + " java=" + j);
+                }
+            }
+        }
+        System.out.println("SUMMARY-A6|classes=" + classes + "|disagreements=" + disagreements.size()
+                + "|not-refused-at-parse=" + notRefusedAtParse.size() + "|signature-at-work=" + signatureAtWork
+                + "|schema-threw=" + SCHEMA_THREW.get() + "|hung=" + hung);
+        assertTrue(notRefusedAtParse.isEmpty(), notRefusedAtParse.size() + " cases were not refused at parse: "
+                + notRefusedAtParse);
+        assertTrue(disagreements.isEmpty(), disagreements.size() + " cases disagree: " + disagreements);
+        assertTrue(classes.getOrDefault("absent-required", 0) >= 70 && classes.getOrDefault("absent-optional", 0) >= 5
+                && classes.getOrDefault("duplicate-item", 0) >= 4 && classes.getOrDefault("offset", 0) >= 60
+                && classes.getOrDefault("huge-exponent", 0) >= 20, "anti-inert: every class must be reached, got "
+                + classes);
+    }
+
     /** Optional: when FIDEZ_A1A2_FIXTURES_DIR is set, write the CLI fixtures (public key only). */
     private static void writeCliFixtures(ObjectNode pay, ObjectNode ref) throws Exception {
         String dir = System.getenv("FIDEZ_A1A2_FIXTURES_DIR");
