@@ -27,7 +27,32 @@ public record ActionEventRequest(
         Instant railTimestamp,
         RailConfirmationRequest railConfirmation,
         HumanApprovalRequest humanApproval,
-        String clientActionRef) {
+        String clientActionRef,
+        // P3-F-2: omitted when null, so every non-refusal request body keeps its exact pre-P3-F-2 JSON shape
+        // (fidez-action-event-request.schema.json is additionalProperties=false; EmittedActaSchemaLiveConformanceTest).
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        RefusalRequest refusal) {
+
+    /** The pre-P3-F shape (no refusal facts), so existing callers and fixtures keep compiling with their exact
+     *  previous behaviour. */
+    public ActionEventRequest(String mandateId, int mandateVersion, String actionType, String counterpartyId,
+                              long amountMinor, String currency, String railReference, String agentIntentHash,
+                              Instant occurredAt, Instant railTimestamp,
+                              RailConfirmationRequest railConfirmation, HumanApprovalRequest humanApproval,
+                              String clientActionRef) {
+        this(mandateId, mandateVersion, actionType, counterpartyId, amountMinor, currency, railReference,
+                agentIntentHash, occurredAt, railTimestamp, railConfirmation, humanApproval, clientActionRef, null);
+    }
+
+    /** P3-F-2 refusal receipts (2026-10-06): what the agent refused to do. Sent only with {@code actionType}
+     *  "refusal" and {@code amountMinor} 0; {@code ActaStore} refuses facts that are not a well-formed refusal
+     *  ({@code RefusalFacts.isRefusal}) with a 400 before anything is posted. No money moves for a refusal. */
+    public record RefusalRequest(String code, long attemptedAmountMinor, String attemptedAsset, String ledgerEventRef) {
+
+        public com.agentnotary.core.model.RefusalFacts toFacts() {
+            return new com.agentnotary.core.model.RefusalFacts(code, attemptedAmountMinor, attemptedAsset, ledgerEventRef);
+        }
+    }
 
     /** Convenience constructor for the pre-{@code clientActionRef} shape (no idempotency key supplied),
      *  so existing callers and fixtures keep compiling with their exact previous behaviour. */

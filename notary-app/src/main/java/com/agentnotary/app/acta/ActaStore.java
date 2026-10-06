@@ -194,6 +194,10 @@ public final class ActaStore {
      */
     public static final String DUPLICATE_ACTION_NO_CLIENT_ACTION_REF = "DUPLICATE_ACTION_NO_CLIENT_ACTION_REF";
 
+    /** Refusal code (P3-F-2, 2026-10-06): a request carries refusal facts but is not a well-formed refusal
+     *  ({@code RefusalFacts.isRefusal}). HTTP 400. */
+    public static final String REFUSAL_FACTS_MALFORMED = "REFUSAL_FACTS_MALFORMED";
+
     /** Refusal code: a string field that is not well-formed UTF-16 (finding N3, 2026-09-19). */
     public static final String INGEST_FIELD_MALFORMED = "INGEST_FIELD_MALFORMED";
 
@@ -390,7 +394,22 @@ public final class ActaStore {
                 + ActaCanonical.encodeField(r.currency())
                 + ActaCanonical.encodeField(r.railReference())
                 + ActaCanonical.encodeField(r.agentIntentHash())
-                + ActaCanonical.encodeField(r.occurredAt() == null ? null : r.occurredAt().toString());
+                + ActaCanonical.encodeField(r.occurredAt() == null ? null : r.occurredAt().toString())
+                + refusalFingerprint(r.refusal());
+    }
+
+    /** P3-F-2 (2026-10-06): the refusal facts are part of WHAT a refusal is, so a clientActionRef re-used for a
+     *  refusal with different facts is {@link #CLIENT_ACTION_REF_REUSED}, not a silent replay of the first receipt.
+     *  Empty for every non-refusal request, so their fingerprints are byte-identical to before. */
+    private static String refusalFingerprint(ActionEventRequest.RefusalRequest refusal) {
+        if (refusal == null) {
+            return "";
+        }
+        return ActaCanonical.encodeField("refusal")
+                + ActaCanonical.encodeField(refusal.code())
+                + ActaCanonical.encodeField(Long.toString(refusal.attemptedAmountMinor()))
+                + ActaCanonical.encodeField(refusal.attemptedAsset())
+                + ActaCanonical.encodeField(refusal.ledgerEventRef());
     }
 
     /**
@@ -498,6 +517,11 @@ public final class ActaStore {
             requireWellFormed("humanApproval.counterpartyId", request.humanApproval().counterpartyId());
             requireWellFormed("humanApproval.currency", request.humanApproval().currency());
         }
+        if (request.refusal() != null) {
+            requireWellFormed("refusal.code", request.refusal().code());
+            requireWellFormed("refusal.attemptedAsset", request.refusal().attemptedAsset());
+            requireWellFormed("refusal.ledgerEventRef", request.refusal().ledgerEventRef());
+        }
         refuseIfIdentifierLooksLikePersonalData("counterpartyId", request.counterpartyId());
         if (request.humanApproval() != null) {
             refuseIfIdentifierLooksLikePersonalData("humanApproval.approverId", request.humanApproval().approverId());
@@ -591,6 +615,21 @@ public final class ActaStore {
 
         ActionEventCore event = new ActionEventCore(request.actionType(), request.counterpartyId(),
                 request.amountMinor(), request.currency(), request.railReference(), request.agentIntentHash(), occurredAt);
+
+        // P3-F-2 (2026-10-06): refusal facts are accepted only for a well-formed refusal (actionType "refusal",
+        // amountMinor 0, attemptedAmountMinor >= 1, non-empty code, attemptedAsset and ledgerEventRef). Refused HERE,
+        // before any ledger or total is touched and before any id is registered, so it is a named 400 and not a 500
+        // from inside the builder. A refusal's amountMinor is 0, so the ledger and the four totals below are never
+        // booked for it (the `amountMinor > 0` branches); the acta still takes the next chain seq like any other.
+        com.agentnotary.core.model.RefusalFacts refusalOrNull =
+                request.refusal() == null ? null : request.refusal().toFacts();
+        if (refusalOrNull != null && !com.agentnotary.core.model.RefusalFacts.isRefusal(event, refusalOrNull)) {
+            throw new IngestRefusedException(REFUSAL_FACTS_MALFORMED,
+                    REFUSAL_FACTS_MALFORMED + ": refusal facts are accepted only with actionType \""
+                            + com.agentnotary.core.model.RefusalFacts.ACTION_TYPE + "\", amountMinor 0, "
+                            + "refusal.attemptedAmountMinor >= 1 and a non-empty refusal.code, refusal.attemptedAsset "
+                            + "and refusal.ledgerEventRef. Nothing was posted to the ledger and no acta was emitted.");
+        }
 
         RailConfirmation railConfirmation = request.railConfirmation() == null ? null
                 : new RailConfirmation(request.railConfirmation().railTransactionId(), request.railConfirmation().amountMinor(),
@@ -740,7 +779,7 @@ public final class ActaStore {
                 // produce NOTARY_FETCHED - stated in the README rather than implied by a constant.
                 ActaCanonical.EVIDENCE_SOURCE_CLIENT_SUPPLIED,
                 clientActionRef, counterpartyNewUnderMandate, rollingWindowTotal, rollingWindowCount, monthTotal,
-                counterpartyPeriodTotal);
+                counterpartyPeriodTotal, refusalOrNull);
 
         // Register the ids as witnessed AFTER building, so this acta itself is the first user, and every
         // LATER one carrying the same id is refused. Registration happens whether or not this acta
