@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -62,6 +63,28 @@ class FidezClientRefusalRequestSchemaTest {
         bad.put("actionType", "payment");
         assertThrows(RuntimeException.class, () -> FidezSchemas.requireValid(FidezSchemas.ACTION_EVENT_REQUEST,
                 bad, "the action event this client was about to submit"));
+    }
+
+    /**
+     * T-FZ-01 round 2 (verifier 2026-10-12, N1): the converse at the request edge. A refusal-typed request with no
+     * refusal object passed this schema (violations []) and only the server refused it (400 REFUSAL_FACTS_MALFORMED,
+     * nothing posted). The request schema now refuses it before sending, as the acta schema refuses such an acta.
+     */
+    @Test
+    void aRefusalTypedRequestWithoutTheRefusalObjectIsRefusedBeforeSending() {
+        List<String> missing = violations(r -> r.remove("refusal"));
+        assertFalse(missing.isEmpty(), "fires: refusal-typed request, no refusal object");
+        assertTrue(missing.toString().contains("refusal"), "names the missing object: " + missing);
+        assertEquals(List.of(), violations(r -> { }), "does-not-fire: the intact refusal request");
+        assertEquals(List.of(), violations(r -> {
+            r.remove("refusal");
+            r.put("actionType", "payment");
+            r.put("amountMinor", 70000);
+        }), "does-not-fire: a payment carries no refusal object");
+        assertEquals(List.of(), violations(r -> {
+            r.remove("refusal");
+            r.put("actionType", "Refusal");
+        }), "does-not-fire: the type is an exact const, as in the acta schema and the gate (verifier N2)");
     }
 
     @Test

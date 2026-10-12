@@ -166,5 +166,12 @@
     }
   },
   "if": { "required": ["refusal"] },
-  "then": { "properties": { "actionType": { "const": "refusal" }, "amountMinor": { "const": 0 } } }
+  "then": { "properties": { "actionType": { "const": "refusal" }, "amountMinor": { "const": 0 } } },
+  "allOf": [
+    {
+      "$comment": "T-FZ-01 round 2 (verifier 2026-10-12, N1): the converse of the if/then above, as in the acta schema (A4). A request whose actionType is refusal must carry the refusal object: the notary answers 400 REFUSAL_FACTS_MALFORMED without it (nothing is posted), and this refuses it before sending. The type is an exact const, as in the acta schema and the format gate.",
+      "if": { "required": ["actionType"], "properties": { "actionType": { "const": "refusal" } } },
+      "then": { "required": ["refusal"] }
+    }
+  ]
 }

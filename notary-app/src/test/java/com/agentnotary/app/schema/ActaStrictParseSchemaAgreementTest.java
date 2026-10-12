@@ -646,7 +646,7 @@ class ActaStrictParseSchemaAgreementTest {
      *  (verifier 2026-10-06 A2): ActaJson's RFC 3339 grammar (T or t, Z or z or a +hh:mm / -hh:mm offset, -00:00
      *  refused), anchored at both ends so neither a space separator nor a leading or trailing whitespace passes. */
     private static final String CANONICAL_DATE_TIME_PATTERN =
-            "^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?([Zz]|\\+[0-9]{2}:[0-9]{2}|-(?!00:00)[0-9]{2}:[0-9]{2})(?![\\s\\S])";
+            "^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt]([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]+)?([Zz]|\\+[0-9]{2}:[0-9]{2}|-(?!00:00)[0-9]{2}:[0-9]{2})(?![\\s\\S])";
 
     private static final List<String> ACTA_REACHABLE_SCHEMAS = List.of("fidez-acta.schema.json",
             "fidez-action-event-core.schema.json", "fidez-mandate-snapshot.schema.json",

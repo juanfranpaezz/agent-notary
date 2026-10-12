@@ -180,7 +180,13 @@ public final class FidezSchemas {
 
     public static List<String> violationsInFile(String schemaFileName, Path jsonFile) {
         try {
-            return violations(schemaFileName, exactNumbers(EXACT_DECIMAL_MAPPER.readTree(jsonFile.toFile())));
+            JsonNode tree;
+            try {
+                tree = EXACT_DECIMAL_MAPPER.readTree(jsonFile.toFile());
+            } catch (NumberFormatException beyondTheDecimalScale) {
+                tree = readScaleSafe(EXACT_DECIMAL_MAPPER.createParser(jsonFile.toFile()));
+            }
+            return violations(schemaFileName, exactNumbers(tree));
         } catch (IOException e) {
             throw new UncheckedIOException("Could not read " + jsonFile, e);
         }
@@ -228,7 +234,17 @@ public final class FidezSchemas {
         }
         if (node instanceof DecimalNode decimal) {
             BigDecimal value = decimal.decimalValue();
-            BigDecimal stripped = value.signum() == 0 ? BigDecimal.ZERO : value.stripTrailingZeros();
+            BigDecimal stripped;
+            try {
+                stripped = value.signum() == 0 ? BigDecimal.ZERO : value.stripTrailingZeros();
+            } catch (ArithmeticException overflow) {
+                // D2, verifier 2026-10-12: 100e2147483647 threw ArithmeticException (Overflow) out of violations(String).
+                // Stripping overflows only when the scale is already near Integer.MIN_VALUE, i.e. an integer of more
+                // than 2^31 digits: clamped like every integer beyond MAX_EXACT_INTEGER_DIGITS, so the range keyword
+                // names it (the Java parser refuses it as ACTA_JSON_TYPE_MISMATCH).
+                return JsonNodeFactory.instance.numberNode(
+                        BigInteger.TEN.pow(MAX_EXACT_INTEGER_DIGITS).multiply(BigInteger.valueOf(value.signum())));
+            }
             if (stripped.scale() > 0) {
                 return node;   // a fraction: the integer type refuses it
             }
@@ -246,9 +262,56 @@ public final class FidezSchemas {
 
     public static JsonNode parse(String json) {
         try {
-            return exactNumbers(EXACT_DECIMAL_MAPPER.readTree(json));
+            JsonNode tree;
+            try {
+                tree = EXACT_DECIMAL_MAPPER.readTree(json);
+            } catch (NumberFormatException beyondTheDecimalScale) {
+                tree = readScaleSafe(EXACT_DECIMAL_MAPPER.createParser(json));
+            }
+            return exactNumbers(tree);
         } catch (IOException e) {
             throw new UncheckedIOException("Not parseable JSON", e);
+        }
+    }
+
+    /**
+     * D2, verifier 2026-10-12: a number whose exponent is beyond the int scale of a BigDecimal (1e-2147483648,
+     * 1e2147483649) made the exact-decimal reader throw a raw NumberFormatException out of {@link #parse} and
+     * {@link #violationsInFile}. Only then is the document read again, with such a number read as a stand-in of the same
+     * verdict class, so the schema NAMES the refusal: a zero mantissa is 0 (an integer, as 0e-100000000 is), a positive
+     * exponent is beyond every range (maximum / minimum), a negative one is a non-zero fraction (integer expected). The
+     * Java acta parser decides the same classes (ACTA_JSON_TYPE_MISMATCH, or 0).
+     */
+    private static JsonNode readScaleSafe(com.fasterxml.jackson.core.JsonParser parser) throws IOException {
+        try (com.fasterxml.jackson.core.JsonParser p = new ScaleSafeParser(parser)) {
+            JsonNode tree = EXACT_DECIMAL_MAPPER.readTree(p);
+            return tree == null ? com.fasterxml.jackson.databind.node.MissingNode.getInstance() : tree;
+        }
+    }
+
+    private static final class ScaleSafeParser extends com.fasterxml.jackson.core.util.JsonParserDelegate {
+        ScaleSafeParser(com.fasterxml.jackson.core.JsonParser delegate) {
+            super(delegate);
+        }
+
+        @Override
+        public BigDecimal getDecimalValue() throws IOException {
+            try {
+                return super.getDecimalValue();
+            } catch (NumberFormatException beyondTheDecimalScale) {
+                String number = getText();
+                int exponent = Math.max(number.indexOf('e'), number.indexOf('E'));
+                if (exponent < 0 || exponent + 1 >= number.length()) {
+                    throw beyondTheDecimalScale;   // not the exponent case: keep the reader's own failure
+                }
+                if (number.substring(0, exponent).chars().noneMatch(c -> c >= '1' && c <= '9')) {
+                    return BigDecimal.ZERO;
+                }
+                BigInteger sign = BigInteger.valueOf(number.startsWith("-") ? -1 : 1);
+                return number.charAt(exponent + 1) == '-'
+                        ? new BigDecimal(sign, MAX_EXACT_INTEGER_DIGITS + 1)
+                        : new BigDecimal(BigInteger.TEN.pow(MAX_EXACT_INTEGER_DIGITS + 1).multiply(sign));
+            }
         }
     }
 

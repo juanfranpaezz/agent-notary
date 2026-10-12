@@ -96,7 +96,19 @@ public final class ActaJson {
             if (p.hasToken(JsonToken.VALUE_NUMBER_INT)) {
                 value = new BigDecimal(p.getBigIntegerValue());
             } else if (p.hasToken(JsonToken.VALUE_NUMBER_FLOAT)) {
-                value = p.getDecimalValue();
+                try {
+                    value = p.getDecimalValue();
+                } catch (NumberFormatException e) {
+                    // D2, verifier 2026-10-12: an exponent beyond the int scale of a BigDecimal (1e-2147483648,
+                    // 1e2147483649) is not representable, and the raw NumberFormatException was refused only as "Could
+                    // not parse acta JSON", with no code. A zero mantissa is the integer 0 (as 0e-100000000 is); any
+                    // other such number is astronomically far from every integer field: the named type mismatch.
+                    if (!zeroMantissa(p.getText())) {
+                        return (T) ctxt.reportInputMismatch(this, "the number %s is not an exact integer in the range"
+                                + " of the field (its exponent is beyond the decimal scale)", p.getText());
+                    }
+                    value = BigDecimal.ZERO;
+                }
             } else {
                 return (T) ctxt.handleUnexpectedToken(handledType(), p);
             }
@@ -117,6 +129,13 @@ public final class ActaJson {
             }
         }
 
+        /** True when every digit before the exponent of a JSON number is 0 (D2: "0e-2147483648" is the integer 0). */
+        private static boolean zeroMantissa(String number) {
+            int exponent = Math.max(number.indexOf('e'), number.indexOf('E'));
+            String mantissa = exponent < 0 ? number : number.substring(0, exponent);
+            return mantissa.chars().noneMatch(c -> c >= '1' && c <= '9');
+        }
+
         @Override
         public T getNullValue(DeserializationContext ctxt) {
             return nullValue;
@@ -130,9 +149,16 @@ public final class ActaJson {
 
     /** A date-time field: a JSON string, and not one the time module would read as an epoch number. */
     private static final class StrictInstant extends StdScalarDeserializer<Instant> {
-        /** RFC 3339 section 5.6 date-time: full-date "T" full-time, time-offset = "Z" / ("+" / "-") hh ":" mm. */
+        /**
+         * RFC 3339 section 5.6 date-time: full-date "T" full-time, time-offset = "Z" / ("+" / "-") hh ":" mm. D1, verifier
+         * 2026-10-12: hour 00-23, minute and second 00-59. Any two digits matched before, and the JDK reader then moved
+         * 24:00:00 to the next midnight and any :60 to :59, so a same-instant respelling of a signed acta verified PASS
+         * while the schema refused the file. DECISION: second 60 is refused even on a genuine leap second (the schema
+         * pattern says the same): Java cannot represent it, the notary never writes it, and reading it as :59 would be a
+         * second spelling of one signed instant.
+         */
         private static final java.util.regex.Pattern RFC_3339_DATE_TIME = java.util.regex.Pattern.compile(
-                "\\d{4}-\\d{2}-\\d{2}[Tt]\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?([Zz]|[+-]\\d{2}:\\d{2})");
+                "\\d{4}-\\d{2}-\\d{2}[Tt]([01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(\\.\\d+)?([Zz]|[+-]\\d{2}:\\d{2})");
 
         StrictInstant() {
             super(Instant.class);
@@ -181,7 +207,8 @@ public final class ActaJson {
         String trimmed = text.trim();
         boolean epoch = !trimmed.isEmpty()
                 && trimmed.chars().allMatch(c -> (c >= '0' && c <= '9') || c == '.' || c == '-');
-        String why = " The acta writes every date-time as an RFC 3339 date-time (full-date T full-time, with Z or a "
+        String why = " The acta writes every date-time as an RFC 3339 date-time (full-date T full-time, hour 00-23, "
+                + "minute and second 00-59, with Z or a "
                 + "+hh:mm / -hh:mm offset; -00:00, the RFC 3339 unknown-local-offset form, is refused), and any other "
                 + "spelling is refused rather than interpreted, so the instant verified is the instant the file states.";
         return epoch

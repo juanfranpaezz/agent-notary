@@ -618,7 +618,11 @@ The acta JSON Schema (`schemas/current/fidez-acta.schema.json` and the schemas i
 (`ActaJson.fromJson`, then the format gate `ActaCanonical.formatRejectionReasonOrNull`) refuse the same files. The
 agreement is asserted both ways by `ActaStrictParseSchemaAgreementTest` (schema verdict equal to Java verdict, on
 signed documents, with the named refusal code on the refused side and a case that both accept on the other side) and by
-`FidezSchemasNumberBoundsTest`. What the verifier of 2026-10-06 found and what was done:
+`FidezSchemasNumberBoundsTest`, and row by row by `ActaVerifierProbeSetAgreementTest`: the independent verifier's
+64-row probe set of 2026-10-12, which found hour `24` and second `60` accepted by Java only. Every one of those rows now
+gives the same verdict on both sides, the expected one, with the named reason on the refused side. The agreement is
+asserted for the classes these tests generate; it is not a proof over every possible file. What the verifiers of
+2026-10-06 and 2026-10-12 found and what was done:
 
 - **Integers (A1).** Every `type: integer` states its range: int64, or int32 where the Java record reads an `int`
   (`version`, `mandateVersion`, `rollingWindowCountIncludingThis`, `rollingWindowMaxCount`). `1e19`,
@@ -633,14 +637,23 @@ signed documents, with the named refusal code on the refused side and a case tha
   **Documented exception:** a caller that hands `FidezSchemas.violations(name, JsonNode)` a tree it parsed itself with
   a default Jackson mapper gets the double reading (`1e-100000000` is `0`, accepted). Java stays stricter there and
   refuses it. Use `FidezSchemas.parse`.
+- **Exponents beyond the decimal scale (D2, 2026-10-12).** `1e-2147483648`, `1e2147483649` and `100e2147483647`
+  made the schema side THROW (`NumberFormatException`, `ArithmeticException`) instead of naming a refusal. They are now
+  named refusals on both sides (schema: `maximum` / `minimum` beyond the range, `integer expected` for a non-zero
+  fraction; Java: `ACTA_JSON_TYPE_MISMATCH`), and a zero mantissa (`0e-2147483648`) is the integer `0` on both sides.
 - **Date-times (A2).** Every `format: date-time` also carries the `pattern` Java accepts: `T` (or `t`) separator, `Z`
   (or `z`) or a `+hh:mm` / `-hh:mm` offset, `-00:00` refused, no leading or trailing whitespace of any kind (the
   pattern ends with `(?![\s\S])`, not `$`, so a trailing newline does not slip through). A space separator and a trailing
-  space, tab or newline are refused by both (Java: `ACTA_JSON_DATE_TIME_FORMAT`).
+  space, tab or newline are refused by both (Java: `ACTA_JSON_DATE_TIME_FORMAT`). **Hour `00`-`23`, minute and second
+  `00`-`59` (D1, 2026-10-12),** in the pattern and in Java: `T24:00:00` and any second `60`, a genuine leap second
+  included, are refused by both. Before, Java read `24:00:00` as the next midnight and `:60` as `:59`, so a same-instant
+  respelling of a signed acta verified PASS offline while the schema refused the file.
 - **Refusal events (A4).** An acta whose `event.actionType` is `refusal` must carry the `refusal` object. The schema
   requires it (last top-level `allOf` entry), the format gate refuses its absence with `ACTA_FORMAT_UNSUPPORTED:
   ACTA_REFUSAL_OBJECT_MISSING`, and ingest (`POST /api/actions`) answers `400 REFUSAL_FACTS_MALFORMED` before anything
-  is posted, so the notary never mints a refusal-typed event without it.
+  is posted, so the notary never mints a refusal-typed event without it. The request schema
+  (`fidez-action-event-request.schema.json`) carries the same rule since 2026-10-12, so the SDK refuses such a request
+  before sending it.
 
 ## Limits (honest, beta-1)
 
