@@ -295,4 +295,80 @@ class ActaVerifierProbeSetAgreementTest {
         }
         assertTrue(failures.isEmpty(), failures.toString());
     }
+
+    /**
+     * T-FZ-01 round 3 (verifier 2026-10-12, D3 and X01): the number-length / not-JSON class of the D2 defect. A number
+     * literal beyond the parser's own limit (1000 digits) is VALID JSON; the schema side threw UncheckedIOException
+     * (Not parseable JSON) and the Java side refused it with no code. Text that is not JSON at all (12., a truncated
+     * file, a depth bomb) was a throw on the schema side too. Now, on every row, the schema side RETURNS a violation
+     * (never a throw) and the Java side NAMES a code, and the verdicts agree. The two controls make the test able to
+     * return both outcomes: a genuine number and a 1000-digit number (within the parser limit, refused by RANGE).
+     */
+    @Test
+    void numberLiteralsBeyondTheParserLimitAndTextThatIsNotJsonAreRefusedWithANamedReasonOnBothSides() throws Exception {
+        ObjectNode pay = (ObjectNode) M.readTree(ActaJson.toJson(paymentAt(NOW)));
+        String sum = "/cumulativeDayTotalMinorIncludingThis";
+        String digits1001 = "1" + "0".repeat(1000);
+        String number = ActaJson.TYPE_MISMATCH_CODE;
+        String notParseable = ActaJson.NOT_PARSEABLE_CODE;
+        // label | json | expected | Java code prefix ("" = any ACTA_JSON_ code) | text the schema violation must contain
+        List<String[]> rows = new ArrayList<>();
+        rows.add(new String[] {"D3 1001-digit integer", plant(pay, sum, digits1001), "REJECT", number, "$.cumulativeDayTotalMinorIncludingThis:"});
+        rows.add(new String[] {"D3 negative 1001-digit integer", plant(pay, sum, "-" + digits1001), "REJECT", number, "$.cumulativeDayTotalMinorIncludingThis:"});
+        rows.add(new String[] {"D3 1010-char decimal worth int64-max", plant(pay, sum, "9223372036854775807." + "0".repeat(990)), "REJECT", number, "$.cumulativeDayTotalMinorIncludingThis:"});
+        rows.add(new String[] {"D3 2000-char decimal", plant(pay, sum, "0." + "0".repeat(1998) + "1"), "REJECT", number, "$.cumulativeDayTotalMinorIncludingThis:"});
+        rows.add(new String[] {"D3 1001-digit integer in an int32 field", plant(pay, "/mandateSnapshot/version", digits1001), "REJECT", number, "$.mandateSnapshot.version:"});
+        rows.add(new String[] {"D3 1001-digit integer in a text field", plant(pay, "/event/currency", digits1001), "REJECT", number, "$.event.currency:"});
+        rows.add(new String[] {"D3 1001-digit integer in an unknown property", plant(pay, "/zzUnknown", digits1001), "REJECT", number, "$"});
+        rows.add(new String[] {"D3 100000-digit integer", plant(pay, sum, "1" + "0".repeat(99_999)), "REJECT", number, "$.cumulativeDayTotalMinorIncludingThis:"});
+        rows.add(new String[] {"control 1000-digit integer (range, not the parser limit)", plant(pay, sum, "1" + "0".repeat(999)), "REJECT", number, "$.cumulativeDayTotalMinorIncludingThis:"});
+        rows.add(new String[] {"control int64-max", plant(pay, sum, "9223372036854775807"), "ACCEPT", "", ""});
+        rows.add(new String[] {"control 70000.000", plant(pay, "/event/amountMinor", "70000.000"), "ACCEPT", "", ""});
+        rows.add(new String[] {"X01 12.", plant(pay, sum, "12."), "REJECT", notParseable, "$: not parseable JSON"});
+        rows.add(new String[] {"X truncated document", pay.toString().substring(0, 80), "REJECT", notParseable, "$: not parseable JSON"});
+        rows.add(new String[] {"X trailing comma", pay.toString().substring(0, pay.toString().length() - 1) + ",}", "REJECT", notParseable, "$: not parseable JSON"});
+        rows.add(new String[] {"X depth bomb (1001 arrays) in a number field", plant(pay, sum, "[".repeat(1001) + "]".repeat(1001)), "REJECT", "", "$: not parseable JSON"});
+        List<String> failures = new ArrayList<>();
+        int accepted = 0;
+        int refused = 0;
+        for (String[] row : rows) {
+            String schema = schemaVerdict(row[1]);
+            String java = javaVerdict(row[1]);
+            String schemaWord = schema.equals("ACCEPT") ? "ACCEPT" : schema.startsWith("REJECT [") ? "REJECT" : schema;
+            String javaWord = java.equals("ACCEPT") ? "ACCEPT" : java.startsWith("REJECT ") ? "REJECT" : java;
+            List<String> wrong = new ArrayList<>();
+            if (!schemaWord.equals(javaWord)) {
+                wrong.add("schema and Java disagree");
+            }
+            if (!schemaWord.equals(row[2]) || !javaWord.equals(row[2])) {
+                wrong.add("expected " + row[2]);
+            }
+            if (row[2].equals("REJECT")) {
+                if (!schema.contains(row[4])) {
+                    wrong.add("schema does not name " + row[4]);
+                }
+                if (!java.startsWith("REJECT " + (row[3].isEmpty() ? "ACTA_JSON_" : row[3] + ":"))) {
+                    wrong.add("Java does not name " + (row[3].isEmpty() ? "an ACTA_JSON_ code" : row[3]));
+                }
+            }
+            String schemaShown = schema.length() > 200 ? schema.substring(0, 200) + "..." : schema;
+            String javaShown = java.length() > 110 ? java.substring(0, 110) + "..." : java;
+            System.out.println("AGREE-D3|" + (wrong.isEmpty() ? "OK" : "FAIL " + wrong) + "|" + row[0] + "|schema="
+                    + schemaShown.replace("\n", "\\n") + "|java=" + javaShown.replace("\n", "\\n"));
+            if (wrong.isEmpty()) {
+                if (row[2].equals("ACCEPT")) {
+                    accepted++;
+                } else {
+                    refused++;
+                }
+            } else {
+                failures.add(row[0] + " " + wrong + " schema=" + schemaShown + " java=" + javaShown);
+            }
+        }
+        System.out.println("SUMMARY-AGREE-D3|rows=" + rows.size() + "|agree=" + (accepted + refused) + "|bothAccept="
+                + accepted + "|bothRefuseNamed=" + refused + "|failures=" + failures.size());
+        assertTrue(failures.isEmpty(), failures.size() + " of " + rows.size() + " rows fail: " + failures);
+        assertTrue(accepted >= 2 && refused >= 12, "anti-inert: both outcomes reached, accept=" + accepted
+                + " refuse=" + refused);
+    }
 }

@@ -95,4 +95,79 @@ class FidezClientRefusalRequestSchemaTest {
             r.put("amountMinor", 70000);
         }));
     }
+
+    /**
+     * T-FZ-01 round 3 (verifier 2026-10-12, N5): the acta schemas and the Java verifier refuse hour 24, minute 60 and
+     * second 60 (a genuine leap second included) since round 2, but this request schema had only {@code format:
+     * date-time}, which ACCEPTS {@code 2016-12-31T23:59:60Z}: a client could build and send a request whose instant the
+     * receipt would later refuse to spell. Its four date-time properties (occurredAt, railTimestamp, and approvedAt /
+     * validUntil of humanApproval) now carry the same RFC 3339 pattern as the acta schemas.
+     */
+    @Test
+    void aRequestInstantWithAnInvalidTimeIsRefusedAndAValidOneIsAccepted() {
+        String[] refused = {"2016-12-31T23:59:60Z", "2026-10-06T24:00:00Z", "2026-10-06T23:60:00Z",
+            "2026-10-06T12:00:60+01:00", "2026-10-06 12:00:00Z", "2026-10-06T12:00:00-00:00", "2026-10-06T12:00:00Z "};
+        String[] accepted = {"2026-10-06T12:00:00Z", "2026-10-06T13:00:00+01:00", "2026-10-06T12:00:00.123456789Z",
+            "2026-10-06t12:00:00z", "2026-10-06T23:59:59Z", "2026-10-06T00:00:00+00:00"};
+        List<String> failures = new java.util.ArrayList<>();
+        for (String field : new String[] {"occurredAt", "railTimestamp"}) {
+            for (String instant : refused) {
+                List<String> v = violations(r -> r.put(field, instant));
+                System.out.println("REQUEST-N5|REFUSE|" + field + " <- " + instant + "|" + v);
+                if (v.isEmpty() || !v.toString().contains("$." + field + ":")) {
+                    failures.add("not refused at " + field + ": " + instant + " -> " + v);
+                }
+            }
+            for (String instant : accepted) {
+                List<String> v = violations(r -> r.put(field, instant));
+                System.out.println("REQUEST-N5|ACCEPT|" + field + " <- " + instant + "|" + v);
+                if (!v.isEmpty()) {
+                    failures.add("refused " + field + ": " + instant + " -> " + v);
+                }
+            }
+        }
+        for (String field : new String[] {"approvedAt", "validUntil"}) {
+            for (String instant : refused) {
+                List<String> v = violations(r -> payWithApproval(r, field, instant));
+                System.out.println("REQUEST-N5|REFUSE|humanApproval." + field + " <- " + instant + "|" + v);
+                if (v.isEmpty() || !v.toString().contains(field + ":")) {
+                    failures.add("not refused at humanApproval." + field + ": " + instant + " -> " + v);
+                }
+            }
+            for (String instant : accepted) {
+                List<String> v = violations(r -> payWithApproval(r, field, instant));
+                if (!v.isEmpty()) {
+                    failures.add("refused humanApproval." + field + ": " + instant + " -> " + v);
+                }
+            }
+        }
+        assertEquals(List.of(), failures);
+    }
+
+    @Test
+    void controlTheApprovalRequestWithValidInstantsIsAcceptedAndNullInstantsStillAre() {
+        assertEquals(List.of(), violations(r -> payWithApproval(r, "approvedAt", "2026-10-06T12:00:00Z")));
+        assertEquals(List.of(), violations(r -> {
+            r.putNull("occurredAt");
+            r.putNull("railTimestamp");
+        }), "a null instant is still allowed where the schema allows null");
+    }
+
+    /** The refusal request turned into a payment request that carries a humanApproval, with one instant replaced. */
+    private static void payWithApproval(ObjectNode r, String field, String instant) {
+        r.remove("refusal");
+        r.put("actionType", "payment");
+        r.put("amountMinor", 70000);
+        ObjectNode approval = r.putObject("humanApproval");
+        approval.put("approvalId", "appr-1");
+        approval.put("approverId", "human-1");
+        approval.put("approvedAt", "2026-10-06T11:00:00Z");
+        approval.put("validUntil", "2026-10-06T23:00:00Z");
+        approval.put("mandateId", "m-f1");
+        approval.put("mandateVersion", 1);
+        approval.put("counterpartyId", "vendor-f1");
+        approval.put("amountMinor", 70000);
+        approval.put("currency", "USD");
+        approval.put(field, instant);
+    }
 }

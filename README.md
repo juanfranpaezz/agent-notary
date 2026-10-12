@@ -641,6 +641,17 @@ asserted for the classes these tests generate; it is not a proof over every poss
   made the schema side THROW (`NumberFormatException`, `ArithmeticException`) instead of naming a refusal. They are now
   named refusals on both sides (schema: `maximum` / `minimum` beyond the range, `integer expected` for a non-zero
   fraction; Java: `ACTA_JSON_TYPE_MISMATCH`), and a zero mantissa (`0e-2147483648`) is the integer `0` on both sides.
+- **Number literals beyond the reader's limit, and text that is not JSON (D3 and X01, 2026-10-12).** The JSON reader
+  refuses a number of more than 1000 digits (a 1001-digit integer, a 1010-character decimal worth `9223372036854775807`).
+  That is valid JSON, and both sides used to fail it without a name: the schema side THREW `UncheckedIOException`, Java
+  said "Could not parse acta JSON" with no code. Now both refuse it with a reason. Schema: the number is read as a value
+  beyond every range (never converted), so it is the usual `maximum` / `minimum` violation at its field (a text field
+  names its type). Java: `ACTA_JSON_TYPE_MISMATCH`. Text that is not JSON at all (`12.`, a truncated file, a depth bomb)
+  is one violation at the root (`$: not parseable JSON (line, column): ...`) on the schema side, and Java answers the new
+  code `ACTA_JSON_NOT_PARSEABLE`. `FidezSchemas.violations(String)` and `violationsInFile` return that violation instead of
+  throwing; `FidezSchemas.parse(String)` still throws `UncheckedIOException` for text that is not JSON, because
+  `FidezClient` relies on it, and a file that cannot be READ still throws. Asserted row by row (both sides, named) in
+  `ActaVerifierProbeSetAgreementTest`.
 - **Date-times (A2).** Every `format: date-time` also carries the `pattern` Java accepts: `T` (or `t`) separator, `Z`
   (or `z`) or a `+hh:mm` / `-hh:mm` offset, `-00:00` refused, no leading or trailing whitespace of any kind (the
   pattern ends with `(?![\s\S])`, not `$`, so a trailing newline does not slip through). A space separator and a trailing
@@ -654,6 +665,22 @@ asserted for the classes these tests generate; it is not a proof over every poss
   is posted, so the notary never mints a refusal-typed event without it. The request schema
   (`fidez-action-event-request.schema.json`) carries the same rule since 2026-10-12, so the SDK refuses such a request
   before sending it.
+- **Request date-times (N5, 2026-10-12).** The four `format: date-time` properties of the request schema (`occurredAt`,
+  `railTimestamp`, and `approvedAt` / `validUntil` of `humanApproval`) carry the same pattern as the acta schemas. Before,
+  `format` alone accepted `2016-12-31T23:59:60Z`, a space separator and a trailing space in a request that the receipt
+  would later refuse to spell (hour `24`, minute `60` and `-00:00` were already refused by `format`); the SDK now refuses
+  them before sending. A request instant with a `Z`, `+hh:mm` or `-hh:mm` offset
+  (not `-00:00`), hour `00`-`23`, minute and second `00`-`59`, is unchanged.
+- **Contract change, 2026-10-12 (read this if you validate or produce actas).** Since this change the published acta
+  schemas (`schemas/current`: the four acta-reachable files, and the request schema since the N5 fix) AND the offline
+  verifier refuse hour `24` and second `60`, a genuine leap second (`2016-12-31T23:59:60Z`) included. Before, the schema
+  `format` and the old pattern accepted a leap second, and Java accepted `:60` (read as `:59`) and `24:00:00` (read as the
+  next midnight). The reason is that the tightening is the safe direction for a notary: one signed instant now has one
+  accepted spelling, and the schema and the verifier agree on every spelling, so a respelled file can no longer verify
+  PASS while the schema refuses it. The notary's own timestamps come from `java.time.Instant`, whose text never has
+  hour 24 or second 60; a client that wrote a leap second must send `23:59:59Z` or the next `00:00:00Z`. The `$id` and
+  `actaFormatVersion` are unchanged. The project keeps no schema or SDK version constant (only the Maven project version
+  `0.1.0-beta1`, not bumped for this), so the change is dated in `CHANGELOG.md`.
 
 ## Limits (honest, beta-1)
 

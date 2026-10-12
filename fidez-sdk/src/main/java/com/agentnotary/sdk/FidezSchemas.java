@@ -1,5 +1,10 @@
 package com.agentnotary.sdk;
 
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.core.StreamReadConstraints;
+import com.fasterxml.jackson.core.exc.StreamConstraintsException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -102,6 +107,20 @@ public final class FidezSchemas {
     private static final ObjectMapper EXACT_DECIMAL_MAPPER =
             new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
 
+    /** The digits of one number the JSON reader accepts by default; the Java acta parser refuses a longer one. */
+    private static final int MAX_NUMBER_DIGITS = StreamReadConstraints.defaults().getMaxNumberLength();
+
+    /**
+     * D3, verifier 2026-10-12: the SAME reader with its limit on the digits of one number lifted. It is used only after
+     * the strict reader refused a document (for that limit, or for a scale beyond an int), and only behind
+     * {@link ScaleSafeParser}, which never converts a number of more than {@link #MAX_NUMBER_DIGITS} digits but stands in
+     * a value beyond every range for it. So the lifted limit costs memory proportional to the document and no big-number
+     * arithmetic: the CPU-pin class of A1 (1e100000000) cannot come back through it.
+     */
+    private static final ObjectMapper LONG_NUMBER_MAPPER = new ObjectMapper(JsonFactory.builder()
+            .streamReadConstraints(StreamReadConstraints.builder().maxNumberLength(Integer.MAX_VALUE).build()).build())
+            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+
     private static final JsonSchemaFactory FACTORY = JsonSchemaFactory.getInstance(
             SpecVersion.VersionFlag.V202012,
             builder -> builder.schemaMappers(mappers -> mappers.mapPrefix(NAMESPACE, CLASSPATH_PREFIX)));
@@ -174,8 +193,30 @@ public final class FidezSchemas {
         return List.copyOf(out);
     }
 
+    /**
+     * Text that is not JSON (or JSON beyond a parser limit, e.g. nested deeper than 1000) is not a throw: it is ONE named
+     * violation at the document root ("$: not parseable JSON ..."), like any other way a document fails the schema (D3 and
+     * X01, verifier 2026-10-12). {@link #parse(String)} still throws, which {@code FidezClient} relies on.
+     */
     public static List<String> violations(String schemaFileName, String json) {
-        return violations(schemaFileName, parse(json));
+        JsonNode tree;
+        try {
+            tree = parse(json);
+        } catch (UncheckedIOException notParseable) {
+            if (notParseable.getCause() instanceof JsonProcessingException cause) {
+                return notParseableViolations(schemaFileName, cause);
+            }
+            throw notParseable;
+        }
+        return violations(schemaFileName, tree);
+    }
+
+    private static List<String> notParseableViolations(String schemaFileName, JsonProcessingException cause) {
+        requireKnown(schemaFileName);
+        com.fasterxml.jackson.core.JsonLocation where = cause.getLocation();
+        String at = where == null || where.getLineNr() < 0 ? ""
+                : " (line " + where.getLineNr() + ", column " + where.getColumnNr() + ")";
+        return List.of("$: not parseable JSON" + at + ": " + cause.getOriginalMessage());
     }
 
     public static List<String> violationsInFile(String schemaFileName, Path jsonFile) {
@@ -183,10 +224,12 @@ public final class FidezSchemas {
             JsonNode tree;
             try {
                 tree = EXACT_DECIMAL_MAPPER.readTree(jsonFile.toFile());
-            } catch (NumberFormatException beyondTheDecimalScale) {
-                tree = readScaleSafe(EXACT_DECIMAL_MAPPER.createParser(jsonFile.toFile()));
+            } catch (NumberFormatException | StreamConstraintsException beyondTheReaderLimits) {
+                tree = readScaleSafe(LONG_NUMBER_MAPPER.createParser(jsonFile.toFile()));
             }
             return violations(schemaFileName, exactNumbers(tree));
+        } catch (JsonProcessingException notParseable) {
+            return notParseableViolations(schemaFileName, notParseable);
         } catch (IOException e) {
             throw new UncheckedIOException("Could not read " + jsonFile, e);
         }
@@ -265,8 +308,8 @@ public final class FidezSchemas {
             JsonNode tree;
             try {
                 tree = EXACT_DECIMAL_MAPPER.readTree(json);
-            } catch (NumberFormatException beyondTheDecimalScale) {
-                tree = readScaleSafe(EXACT_DECIMAL_MAPPER.createParser(json));
+            } catch (NumberFormatException | StreamConstraintsException beyondTheReaderLimits) {
+                tree = readScaleSafe(LONG_NUMBER_MAPPER.createParser(json));
             }
             return exactNumbers(tree);
         } catch (IOException e) {
@@ -294,8 +337,48 @@ public final class FidezSchemas {
             super(delegate);
         }
 
+        /**
+         * D3, verifier 2026-10-12: true when the number under the cursor has more digits than the reader accepts by
+         * default (1000; the reader counts digits, not the point, the sign or the exponent mark). Such a number is valid
+         * JSON that the Java acta parser refuses; here it is never converted, a value beyond every range stands in.
+         */
+        private boolean beyondTheDigitLimit() throws IOException {
+            JsonToken token = currentToken();
+            if ((token != JsonToken.VALUE_NUMBER_INT && token != JsonToken.VALUE_NUMBER_FLOAT)
+                    || getTextLength() <= MAX_NUMBER_DIGITS) {
+                return false;   // a token of at most the limit in characters cannot hold more digits than the limit
+            }
+            return getText().chars().filter(c -> c >= '0' && c <= '9').count() > MAX_NUMBER_DIGITS;
+        }
+
+        private BigInteger beyondEveryRange() throws IOException {
+            return BigInteger.TEN.pow(MAX_EXACT_INTEGER_DIGITS + 1)
+                    .multiply(BigInteger.valueOf(getText().startsWith("-") ? -1 : 1));
+        }
+
+        @Override
+        public NumberType getNumberType() throws IOException {
+            if (beyondTheDigitLimit()) {
+                return currentToken() == JsonToken.VALUE_NUMBER_INT ? NumberType.BIG_INTEGER : NumberType.BIG_DECIMAL;
+            }
+            return super.getNumberType();
+        }
+
+        @Override
+        public NumberTypeFP getNumberTypeFP() throws IOException {
+            return beyondTheDigitLimit() ? NumberTypeFP.BIG_DECIMAL : super.getNumberTypeFP();
+        }
+
+        @Override
+        public BigInteger getBigIntegerValue() throws IOException {
+            return beyondTheDigitLimit() ? beyondEveryRange() : super.getBigIntegerValue();
+        }
+
         @Override
         public BigDecimal getDecimalValue() throws IOException {
+            if (beyondTheDigitLimit()) {
+                return new BigDecimal(beyondEveryRange());
+            }
             try {
                 return super.getDecimalValue();
             } catch (NumberFormatException beyondTheDecimalScale) {

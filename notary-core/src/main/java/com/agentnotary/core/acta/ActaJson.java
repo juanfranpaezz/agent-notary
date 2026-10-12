@@ -237,6 +237,9 @@ public final class ActaJson {
      *  2026-10-05 D2), so the parser would have converted it and the file would not read as what was signed. */
     public static final String TYPE_MISMATCH_CODE = "ACTA_JSON_TYPE_MISMATCH";
 
+    /** Code of a refusal for text that is not JSON, or JSON beyond a parser limit other than number length. */
+    public static final String NOT_PARSEABLE_CODE = "ACTA_JSON_NOT_PARSEABLE";
+
     /** Refusal token: the document lacks a key the acta schema marks required (verifier 2026-10-06, action A2). */
     public static final String MISSING_REQUIRED_KEY_CODE = "ACTA_JSON_MISSING_REQUIRED_KEY";
 
@@ -335,6 +338,29 @@ public final class ActaJson {
         }
     }
 
+    /**
+     * D3 and X01, verifier 2026-10-12: a number literal of more than 1000 digits is VALID JSON that the reader refuses
+     * with a StreamConstraintsException (raw, or wrapped as the cause of a mapping exception), and a truncated file ends
+     * in an end-of-input failure; both were a bare "Could not parse acta JSON" with no code. A number beyond the limit is
+     * the named type mismatch (it cannot be the exact integer of any field); any other failure of the reader itself (a
+     * nesting-depth limit, an end of input) is NOT_PARSEABLE. Null when the failure is not the reader's.
+     */
+    private static String parserFailureRefusalOrNull(Throwable failure) {
+        for (Throwable t = failure; t != null; t = t.getCause()) {
+            if (t instanceof com.fasterxml.jackson.core.exc.StreamConstraintsException limit
+                    && String.valueOf(limit.getMessage()).startsWith("Number value length")) {
+                return TYPE_MISMATCH_CODE + ": a number literal in this document is longer than the JSON reader accepts "
+                        + "(1000 digits), so it cannot be the exact integer of any acta field and no value is read "
+                        + "from it. The document is refused rather than truncated or approximated. Original parser "
+                        + "message: " + limit.getMessage();
+            }
+            if (t instanceof com.fasterxml.jackson.core.exc.StreamReadException reader) {
+                return NOT_PARSEABLE_CODE + ": Could not parse acta JSON: " + reader.getMessage();
+            }
+        }
+        return null;
+    }
+
     public static ActaRecord fromJson(String json) {
         String missingKey = missingRequiredKeyRefusalOrNull(treeOrNull(json));
         if (missingKey != null) {
@@ -377,9 +403,11 @@ public final class ActaJson {
                         + "top-down keep the first), so a single signature would appear to cover both "
                         + "readings. The document is refused rather than resolved.", e);
             }
-            throw new IllegalArgumentException("Could not parse acta JSON: " + e.getMessage(), e);
+            // X01, verifier 2026-10-12: text that is not JSON (12., a truncated file) was refused with no code
+            throw new IllegalArgumentException(NOT_PARSEABLE_CODE + ": Could not parse acta JSON: " + e.getMessage(), e);
         } catch (Exception e) {
-            throw new IllegalArgumentException("Could not parse acta JSON: " + e.getMessage(), e);
+            String named = parserFailureRefusalOrNull(e);
+            throw new IllegalArgumentException(named != null ? named : "Could not parse acta JSON: " + e.getMessage(), e);
         }
         String controlKeyRefusal = v4ControlKeyRefusalOrNull(document, record);
         if (controlKeyRefusal != null) {
