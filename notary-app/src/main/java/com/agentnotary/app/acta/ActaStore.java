@@ -623,12 +623,19 @@ public final class ActaStore {
         // booked for it (the `amountMinor > 0` branches); the acta still takes the next chain seq like any other.
         com.agentnotary.core.model.RefusalFacts refusalOrNull =
                 request.refusal() == null ? null : request.refusal().toFacts();
-        if (refusalOrNull != null && !com.agentnotary.core.model.RefusalFacts.isRefusal(event, refusalOrNull)) {
+        // T-FZ-01 A4 (verifier 2026-10-06): and the converse - an event whose actionType is "refusal" must carry the
+        // refusal object, or the notary would book its amount as a payment and mint an acta its own format gate
+        // (ActaCanonical.formatRejectionReasonOrNull, ACTA_REFUSAL_OBJECT_MISSING) refuses.
+        if ((refusalOrNull != null
+                || com.agentnotary.core.model.RefusalFacts.ACTION_TYPE.equals(event.actionType()))
+                && !com.agentnotary.core.model.RefusalFacts.isRefusal(event, refusalOrNull)) {
             throw new IngestRefusedException(REFUSAL_FACTS_MALFORMED,
                     REFUSAL_FACTS_MALFORMED + ": refusal facts are accepted only with actionType \""
                             + com.agentnotary.core.model.RefusalFacts.ACTION_TYPE + "\", amountMinor 0, "
                             + "refusal.attemptedAmountMinor >= 1 and a non-empty refusal.code, refusal.attemptedAsset "
-                            + "and refusal.ledgerEventRef. Nothing was posted to the ledger and no acta was emitted.");
+                            + "and refusal.ledgerEventRef. Conversely, an event whose actionType is \""
+                            + com.agentnotary.core.model.RefusalFacts.ACTION_TYPE + "\" must carry the refusal object. "
+                            + "Nothing was posted to the ledger and no acta was emitted.");
         }
 
         RailConfirmation railConfirmation = request.railConfirmation() == null ? null

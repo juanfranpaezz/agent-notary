@@ -640,6 +640,274 @@ class ActaStrictParseSchemaAgreementTest {
                 + classes);
     }
 
+    // ------------------------------------------------------------------ 2026-10-12: T-FZ-01, verifier actions A1-A4
+
+    /** The canonical date-time pattern every `format: date-time` property of the acta-reachable schemas carries
+     *  (verifier 2026-10-06 A2): ActaJson's RFC 3339 grammar (T or t, Z or z or a +hh:mm / -hh:mm offset, -00:00
+     *  refused), anchored at both ends so neither a space separator nor a leading or trailing whitespace passes. */
+    private static final String CANONICAL_DATE_TIME_PATTERN =
+            "^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?([Zz]|\\+[0-9]{2}:[0-9]{2}|-(?!00:00)[0-9]{2}:[0-9]{2})(?![\\s\\S])";
+
+    private static final List<String> ACTA_REACHABLE_SCHEMAS = List.of("fidez-acta.schema.json",
+            "fidez-action-event-core.schema.json", "fidez-mandate-snapshot.schema.json",
+            "fidez-human-approval.schema.json", "fidez-rail-confirmation.schema.json",
+            "fidez-ledger-effect.schema.json");
+
+    /** The schema's verdict through the DEPLOYED parse (FidezSchemas.parse, exact decimals), as a word. */
+    private static String deployedSchemaVerdict(String json) {
+        java.util.concurrent.Future<String> f = BOUNDED.submit(() -> FidezSchemas.violations(FidezSchemas.ACTA, json)
+                .isEmpty() ? "ACCEPT" : "REJECT");
+        try {
+            return f.get(5_000, java.util.concurrent.TimeUnit.MILLISECONDS);   // a hang is a verdict, not a stuck build
+        } catch (java.util.concurrent.TimeoutException e) {
+            f.cancel(true);
+            return "HUNG";
+        } catch (Exception e) {
+            return "THREW:" + e.getClass().getSimpleName();
+        }
+    }
+
+    /** Java's parse verdict as a NAME: the refusal code, ACCEPTED-AT-PARSE, or HUNG / CRASH (bounded at 2 s). */
+    private static String javaParseVerdict(String json) {
+        java.util.concurrent.Future<String> f = BOUNDED.submit(() -> {
+            try {
+                ActaJson.fromJson(json);
+                return "ACCEPTED-AT-PARSE";
+            } catch (IllegalArgumentException e) {
+                String m = String.valueOf(e.getMessage());
+                int colon = m.indexOf(':');
+                return colon > 0 ? m.substring(0, colon) : m;
+            }
+        });
+        try {
+            return f.get(2_000, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException e) {
+            f.cancel(true);
+            return "HUNG";
+        } catch (Exception e) {
+            return "CRASH:" + e.getClass().getSimpleName();
+        }
+    }
+
+    private static Map<String, ObjectNode> signedDocs() throws Exception {
+        Map<String, ObjectNode> docs = new LinkedHashMap<>();
+        docs.put("payment", (ObjectNode) M.readTree(ActaJson.toJson(payment())));
+        docs.put("refusal", (ObjectNode) M.readTree(ActaJson.toJson(refusal())));
+        docs.put("v4-rail-approval", (ObjectNode) M.readTree(ActaJson.toJson(v4RailApproval())));
+        return docs;
+    }
+
+    /**
+     * A1 + A2 + A3 (verifier 2026-10-06, hardening report ACTIONS A1-A3). The five spellings the first A6 never
+     * generated, each asserted schema verdict == Java verdict, BOTH ways: a number beyond int64 (1e19,
+     * 9223372036854775808, one below the int64 minimum), an exponent that is a fraction (1e-100000000, which a
+     * binary-double reader reads as 0), a date-time with a space separator, with a trailing space, and with a leading
+     * or trailing control whitespace. The refused side must carry the NAMED reason (TYPE_MISMATCH / DATE_TIME_FORMAT);
+     * the accept side (the same value spelled with a fraction, the int64 and int32 maxima, the same instant at +01:00)
+     * must be accepted by both, so a schema that refuses everything is not mistaken for agreement.
+     */
+    @Test
+    void int64BoundsFractionExponentAndDateTimeSeparatorAndWhitespaceAgree() throws Exception {
+        List<String> disagreements = new ArrayList<>();
+        Map<String, Integer> bothRefuse = new LinkedHashMap<>();
+        Map<String, Integer> bothAccept = new LinkedHashMap<>();
+        List<String> javaStricter = new ArrayList<>();
+        int int32Discovered = 0;
+        for (Map.Entry<String, ObjectNode> d : signedDocs().entrySet()) {
+            ObjectNode doc = d.getValue();
+            assertEquals("ACCEPT", deployedSchemaVerdict(doc.toString()), "precondition: " + d.getKey());
+            assertEquals("ACCEPT/PASS", java(doc.toString()), "precondition: " + d.getKey());
+            List<Leaf> leaves = new ArrayList<>();
+            walk(d.getKey(), schemaFile(FidezSchemas.ACTA), doc, "", leaves);
+            for (Leaf l : leaves) {
+                if (l.kind().equals("integer") && l.value().isIntegralNumber()) {
+                    String label = d.getKey() + " " + l.pointer();
+                    for (String raw : List.of("1e19", "9223372036854775808", "-9223372036854775809",
+                            "1e100000000", "1e-100000000")) {
+                        String json = set(doc, l.pointer(), TextNode.valueOf(RAW)).replace("\"" + RAW + "\"", raw);
+                        String schema = deployedSchemaVerdict(json);
+                        String java = javaParseVerdict(json);
+                        String cls = raw.equals("1e-100000000") ? "fraction-exponent" : "beyond-int64";
+                        boolean ok = schema.equals("REJECT") && java.equals(ActaJson.TYPE_MISMATCH_CODE);
+                        System.out.println("A1A3|" + ok + "|" + cls + "|" + label + " <- " + raw + "|schema=" + schema
+                                + "|java=" + java);
+                        if (ok) {
+                            bothRefuse.merge(cls, 1, Integer::sum);
+                        } else {
+                            disagreements.add(label + " <- " + raw + " schema=" + schema + " java=" + java);
+                        }
+                    }
+                    // Java stricter than the schema is the class under repair: an int32 field must stop at 2^31.
+                    String over32 = set(doc, l.pointer(), TextNode.valueOf(RAW)).replace("\"" + RAW + "\"", "2147483648");
+                    String javaOver32 = javaParseVerdict(over32);
+                    if (!javaOver32.equals("ACCEPTED-AT-PARSE")) {
+                        int32Discovered++;
+                        String schemaOver32 = deployedSchemaVerdict(over32);
+                        System.out.println("A1A3|" + schemaOver32.equals("REJECT") + "|int32-field|" + label
+                                + " <- 2147483648|schema=" + schemaOver32 + "|java=" + javaOver32);
+                        if (!schemaOver32.equals("REJECT")) {
+                            javaStricter.add(label + " <- 2147483648 schema=" + schemaOver32 + " java=" + javaOver32);
+                        }
+                    }
+                    // accept side: the same value spelled with a zero fraction is an integer to both
+                    String spelled = set(doc, l.pointer(), TextNode.valueOf(RAW)).replace("\"" + RAW + "\"",
+                            l.value().asText() + ".0");
+                    String sSchema = deployedSchemaVerdict(spelled);
+                    String sJava = javaParseVerdict(spelled);
+                    if (sSchema.equals("ACCEPT") && sJava.equals("ACCEPTED-AT-PARSE")) {
+                        bothAccept.merge("integer-spelled-with-fraction", 1, Integer::sum);
+                    } else {
+                        disagreements.add(label + " <- " + l.value().asText() + ".0 schema=" + sSchema + " java=" + sJava);
+                    }
+                }
+                if (l.kind().equals("date-time") && l.value().isTextual()) {
+                    String z = l.value().asText();
+                    String label = d.getKey() + " " + l.pointer();
+                    Map<String, String> bad = new LinkedHashMap<>();
+                    bad.put("space-separator", z.replace('T', ' '));
+                    bad.put("trailing-space", z + " ");
+                    bad.put("leading-space", " " + z);
+                    bad.put("trailing-newline", z + "\n");
+                    bad.put("trailing-tab", z + "\t");
+                    for (Map.Entry<String, String> v : bad.entrySet()) {
+                        String json = set(doc, l.pointer(), TextNode.valueOf(v.getValue()));
+                        String schema = deployedSchemaVerdict(json);
+                        String java = javaParseVerdict(json);
+                        boolean ok = schema.equals("REJECT") && java.equals(ActaJson.DATE_TIME_FORMAT_CODE);
+                        System.out.println("A1A3|" + ok + "|date-time-" + v.getKey() + "|" + label + "|schema=" + schema
+                                + "|java=" + java);
+                        if (ok) {
+                            bothRefuse.merge("date-time-" + v.getKey(), 1, Integer::sum);
+                        } else {
+                            disagreements.add(label + " " + v.getKey() + " schema=" + schema + " java=" + java);
+                        }
+                    }
+                    String same = set(doc, l.pointer(), TextNode.valueOf(java.time.format.DateTimeFormatter
+                            .ISO_OFFSET_DATE_TIME.format(Instant.parse(z).atOffset(java.time.ZoneOffset.ofHours(1)))));
+                    String okSchema = deployedSchemaVerdict(same);
+                    String okJava = javaParseVerdict(same);
+                    if (okSchema.equals("ACCEPT") && okJava.equals("ACCEPTED-AT-PARSE")) {
+                        bothAccept.merge("date-time-same-instant-at-plus-01:00", 1, Integer::sum);
+                    } else {
+                        disagreements.add(label + " +01:00 schema=" + okSchema + " java=" + okJava);
+                    }
+                }
+            }
+            // boundary values both accept at parse (the signature then fails: that is the value changing, not a parse)
+            for (String[] b : new String[][] {{"/cumulativeDayTotalMinorIncludingThis", "9223372036854775807"},
+                    {"/mandateSnapshot/version", "2147483647"}}) {
+                if (doc.at(b[0]).isMissingNode()) {
+                    continue;
+                }
+                String json = set(doc, b[0], TextNode.valueOf(RAW)).replace("\"" + RAW + "\"", b[1]);
+                String schema = deployedSchemaVerdict(json);
+                String java = javaParseVerdict(json);
+                System.out.println("A1A3|" + (schema.equals("ACCEPT") && java.equals("ACCEPTED-AT-PARSE"))
+                        + "|boundary-maximum|" + d.getKey() + " " + b[0] + " <- " + b[1] + "|schema=" + schema + "|java=" + java);
+                if (schema.equals("ACCEPT") && java.equals("ACCEPTED-AT-PARSE")) {
+                    bothAccept.merge("boundary-maximum", 1, Integer::sum);
+                } else {
+                    disagreements.add(d.getKey() + " " + b[0] + " <- " + b[1] + " schema=" + schema + " java=" + java);
+                }
+            }
+        }
+        System.out.println("SUMMARY-A1A3|bothRefuse=" + bothRefuse + "|bothAccept=" + bothAccept + "|int32Fields="
+                + int32Discovered + "|javaStricterThanSchema=" + javaStricter.size() + "|disagreements="
+                + disagreements.size());
+        assertTrue(javaStricter.isEmpty(), "Java refuses at parse what the schema accepts: " + javaStricter);
+        assertTrue(disagreements.isEmpty(), disagreements.size() + " cases disagree: " + disagreements);
+        assertTrue(bothRefuse.getOrDefault("beyond-int64", 0) >= 60 && bothRefuse.getOrDefault("fraction-exponent", 0) >= 20
+                && bothRefuse.getOrDefault("date-time-space-separator", 0) >= 4
+                && bothRefuse.getOrDefault("date-time-trailing-space", 0) >= 4
+                && bothRefuse.getOrDefault("date-time-trailing-newline", 0) >= 4
+                && bothAccept.getOrDefault("integer-spelled-with-fraction", 0) >= 20
+                && bothAccept.getOrDefault("date-time-same-instant-at-plus-01:00", 0) >= 4
+                && bothAccept.getOrDefault("boundary-maximum", 0) >= 3 && int32Discovered >= 3,
+                "anti-inert: both outcomes of every class must be reached, got refuse=" + bothRefuse + " accept="
+                        + bothAccept + " int32=" + int32Discovered);
+    }
+
+    /** A2, structural: every `format: date-time` of the acta-reachable schemas carries the canonical pattern, so a
+     *  validator that treats `format` as an annotation (or accepts the RFC 3339 note forms) still refuses them. */
+    @Test
+    void everyDateTimeOfTheActaSchemasCarriesTheCanonicalPattern() {
+        List<String> missing = new ArrayList<>();
+        int seen = 0;
+        for (String file : ACTA_REACHABLE_SCHEMAS) {
+            List<JsonNode> stack = new ArrayList<>(List.of(schemaFile(file)));
+            while (!stack.isEmpty()) {
+                JsonNode n = stack.remove(stack.size() - 1);
+                if (n.isObject() && "date-time".equals(n.path("format").asText())) {
+                    seen++;
+                    if (!CANONICAL_DATE_TIME_PATTERN.equals(n.path("pattern").asText(null))) {
+                        missing.add(file + " " + n);
+                    }
+                }
+                n.forEach(stack::add);
+            }
+        }
+        assertTrue(seen >= 8, "anti-inert: the walk must reach the date-time properties, saw " + seen);
+        assertTrue(missing.isEmpty(), missing.size() + " date-time properties lack the canonical pattern: " + missing);
+    }
+
+    /** A1, structural: every `type: integer` of the acta-reachable schemas is bounded (int64, or int32 where Java
+     *  reads an int), so the bound is stated in the schema and not only in the parser. */
+    @Test
+    void everyIntegerOfTheActaSchemasStatesAnInt64OrInt32Bound() {
+        List<String> unbounded = new ArrayList<>();
+        int seen = 0;
+        for (String file : ACTA_REACHABLE_SCHEMAS) {
+            List<JsonNode> stack = new ArrayList<>(List.of(schemaFile(file)));
+            while (!stack.isEmpty()) {
+                JsonNode n = stack.remove(stack.size() - 1);
+                if (n.isObject() && types(n).contains("integer")) {
+                    seen++;
+                    boolean hasMax = n.has("maximum") && n.get("maximum").canConvertToLong();
+                    boolean hasMin = n.has("minimum") && n.get("minimum").canConvertToLong();
+                    if (!hasMax || !hasMin) {
+                        unbounded.add(file + " " + n);
+                    }
+                }
+                n.forEach(stack::add);
+            }
+        }
+        assertTrue(seen >= 20, "anti-inert: the walk must reach the integer properties, saw " + seen);
+        assertTrue(unbounded.isEmpty(), unbounded.size() + " integer properties lack a stated bound: " + unbounded);
+    }
+
+    /**
+     * A4 (verifier 2026-10-06): when event.actionType is "refusal" the acta must carry the refusal object. Both ways,
+     * on signed documents: the refusal with its object removed is refused by the schema AND by Java at the format gate
+     * with the named reason ACTA_REFUSAL_OBJECT_MISSING (before this, the schema accepted it under a four-controls
+     * mandate and only the signature caught it); the intact refusal, and a payment that has no refusal object, are
+     * accepted by both and verify PASS.
+     */
+    @Test
+    void aRefusalEventWithoutTheRefusalObjectIsRefusedByTheSchemaAndByJavaWithANamedReason() throws Exception {
+        Map<String, ObjectNode> docs = signedDocs();
+        ObjectNode refusalDoc = docs.get("refusal");
+        assertTrue(refusalDoc.has("refusal"), "precondition: the refusal acta carries its object");
+        ObjectNode bare = refusalDoc.deepCopy();
+        bare.remove("refusal");
+        // fires: the object removed
+        assertEquals("REJECT", deployedSchemaVerdict(bare.toString()), "fires: schema refuses a refusal event without the object");
+        String verdict = java(bare.toString());
+        assertEquals("REJECT-GATE", verdict, "fires: Java refuses at the format gate");
+        String reason = ActaCanonical.formatRejectionReasonOrNull(ActaJson.fromJson(bare.toString()));
+        assertTrue(reason != null && reason.contains(ActaCanonical.REFUSAL_OBJECT_MISSING_CODE), "named reason: " + reason);
+        // does not fire: the intact refusal and a payment (which never carries one) are accepted by both
+        assertEquals("ACCEPT", deployedSchemaVerdict(refusalDoc.toString()));
+        assertEquals("ACCEPT/PASS", java(refusalDoc.toString()));
+        assertEquals("ACCEPT", deployedSchemaVerdict(docs.get("payment").toString()));
+        assertEquals("ACCEPT/PASS", java(docs.get("payment").toString()));
+        assertEquals("ACCEPT", deployedSchemaVerdict(docs.get("v4-rail-approval").toString()));
+        // the same event type spelled on a payment acta (v5, four controls) with no refusal object: refused by both
+        ObjectNode asRefusalType = docs.get("payment").deepCopy();
+        ((ObjectNode) asRefusalType.get("event")).put("actionType", RefusalFacts.ACTION_TYPE);
+        assertEquals("REJECT", deployedSchemaVerdict(asRefusalType.toString()), "fires: refusal-typed event, no object");
+        assertEquals("REJECT-GATE", java(asRefusalType.toString()), "fires: refusal-typed event, no object");
+    }
+
     /** Optional: when FIDEZ_A1A2_FIXTURES_DIR is set, write the CLI fixtures (public key only). */
     private static void writeCliFixtures(ObjectNode pay, ObjectNode ref) throws Exception {
         String dir = System.getenv("FIDEZ_A1A2_FIXTURES_DIR");

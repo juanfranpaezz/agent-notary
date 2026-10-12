@@ -3,7 +3,7 @@
   "$id": "https://fidez.dev/schemas/current/fidez-acta.schema.json",
   "title": "Fidez acta (agent-notary-acta/v4 and v5)",
   "description": "The signed receipt this system emits for one witnessed agent money movement. DERIVED FIELD BY FIELD FROM the three actas the system actually emitted on 2026-09-19T17:56:15Z (demo/output/acta1.json, acta2.json, acta3.json), NOT from SDK-MCP-INTERFACE-v0.md, whose section 2.7 still pins agent-notary-acta/v2 and is stale at six points.",
-  "$comment": "actaFormatVersion is a closed enum (v4; v5 since 2026-09-25, only for an acta whose mandate declares a four-controls field), and that is the load-bearing line of this whole file. When somebody bumps the emitted format to v4, this check goes RED in the build instead of a document rotting silently for two days, which is exactly what happened between 2026-09-17 and 2026-09-19. additionalProperties=false does the same job for an ADDED field.",
+  "$comment": "actaFormatVersion is a closed enum (v4; v5 since 2026-09-25, only for an acta whose mandate declares a four-controls field), and that is the load-bearing line of this whole file. When somebody bumps the emitted format to v4, this check goes RED in the build instead of a document rotting silently for two days, which is exactly what happened between 2026-09-17 and 2026-09-19. additionalProperties=false does the same job for an ADDED field. AGREEMENT WITH THE JAVA PARSER (T-FZ-01, verifier 2026-10-06 A1-A4): every integer of this schema and of the schemas it references states its range (int64, or int32 where the Java record reads an int: version, mandateVersion, rollingWindowCountIncludingThis, rollingWindowMaxCount), and every date-time carries the RFC 3339 pattern ActaJson accepts (T separator, Z or +hh:mm / -hh:mm offset, -00:00 refused, no leading or trailing whitespace), so a validator that reads the RFC 3339 note form (space separator) or trims whitespace still refuses what Java refuses. DOCUMENTED EXCEPTION (1e-100000000): JSON Schema cannot see a number spelling, so the verdict on an integer position that holds a non-integer such as 1e-100000000 is defined only for a document parsed with exact decimals (FidezSchemas.parse: exact decimals, integral values normalised to integers, so 1e19 and 1e100000000 are out of range); a validator that parses numbers as binary doubles reads it as 0 and accepts it, while ActaJson refuses it as ACTA_JSON_TYPE_MISMATCH. A refusal event (event.actionType refusal) must carry the refusal object (last top-level allOf entry).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -37,16 +37,19 @@
   "properties": {
     "rollingWindowTotalMinorIncludingThis": {
       "type": "integer",
+      "maximum": 9223372036854775807,
       "minimum": 0,
       "description": "Four-controls N5 (2026-09-25), agent-notary-acta/v5 only, present iff the mandate snapshot declares a rolling window, inside the signed facts tail: the notary's own saturating sum of the positive amounts it witnessed for this principal, mandate id and currency with receive time in (now - rollingWindowSeconds, now], including this action. Absent on v4 actas."
     },
     "rollingWindowCountIncludingThis": {
       "type": "integer",
+      "maximum": 2147483647,
       "minimum": 0,
       "description": "Four-controls N5 (2026-09-25), agent-notary-acta/v5 only, paired with rollingWindowTotalMinorIncludingThis: the number of those actions, including this one."
     },
     "monthTotalMinorIncludingThis": {
       "type": "integer",
+      "maximum": 9223372036854775807,
       "minimum": 0,
       "description": "Four-controls N1 (2026-09-25), agent-notary-acta/v5 only, present iff the mandate snapshot declares a month cap, inside the signed facts tail: the notary's own saturating sum of the positive amounts it witnessed for this principal, mandate id and currency whose receive time falls in the same calendar month (in the snapshot's capTimeZone) as this action, including it. Absent on v4 actas."
     },
@@ -57,6 +60,7 @@
     },
     "counterpartyPeriodTotalMinorIncludingThis": {
       "type": "integer",
+      "maximum": 9223372036854775807,
       "minimum": 0,
       "description": "Four-controls N6 (2026-09-25), agent-notary-acta/v5 only, present iff the mandate snapshot declares a per-counterparty cap, inside the signed facts tail: the notary's own saturating sum of the positive amounts it witnessed for this principal, mandate id, currency and normalised counterparty over the declared period (calendar month in capTimeZone, or the rolling window), including this action. Absent on v4 actas."
     },
@@ -75,14 +79,16 @@
     },
     "notaryTimestamp": {
       "type": "string",
-      "format": "date-time"
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?([Zz]|\\+[0-9]{2}:[0-9]{2}|-(?!00:00)[0-9]{2}:[0-9]{2})(?![\\s\\S])"
     },
     "railTimestampOrNull": {
       "type": [
         "string",
         "null"
       ],
-      "format": "date-time"
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?([Zz]|\\+[0-9]{2}:[0-9]{2}|-(?!00:00)[0-9]{2}:[0-9]{2})(?![\\s\\S])"
     },
     "mandateSnapshot": {
       "$ref": "https://fidez.dev/schemas/current/fidez-mandate-snapshot.schema.json"
@@ -93,7 +99,7 @@
       "required": ["code", "attemptedAmountMinor", "attemptedAsset", "ledgerEventRef"],
       "properties": {
         "code": { "type": "string", "minLength": 1 },
-        "attemptedAmountMinor": { "type": "integer", "minimum": 1 },
+        "attemptedAmountMinor": { "type": "integer", "minimum": 1, "maximum": 9223372036854775807 },
         "attemptedAsset": { "type": "string", "minLength": 1 },
         "ledgerEventRef": { "type": "string", "minLength": 1 }
       },
@@ -123,13 +129,16 @@
       ]
     },
     "cumulativeDayTotalMinorIncludingThis": {
-      "type": "integer"
+      "type": "integer",
+      "minimum": -9223372036854775808,
+      "maximum": 9223372036854775807
     },
     "ledgerEffect": {
       "$ref": "https://fidez.dev/schemas/current/fidez-ledger-effect.schema.json"
     },
     "maxTimestampSkewSeconds": {
       "type": "integer",
+      "maximum": 9223372036854775807,
       "minimum": 0
     },
     "verdicts": {
@@ -178,6 +187,7 @@
     },
     "chainSeq": {
       "type": "integer",
+      "maximum": 9223372036854775807,
       "minimum": 1
     },
     "actaFormatVersion": {
@@ -205,7 +215,8 @@
         "string",
         "null"
       ],
-      "format": "date-time"
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?([Zz]|\\+[0-9]{2}:[0-9]{2}|-(?!00:00)[0-9]{2}:[0-9]{2})(?![\\s\\S])"
     },
     "clientActionRefOrNull": {
       "type": [
@@ -340,6 +351,11 @@
           "event": { "required": ["actionType", "amountMinor"], "properties": { "actionType": { "const": "refusal" }, "amountMinor": { "const": 0 } } }
         }
       }
+    },
+    {
+      "$comment": "T-FZ-01 A4 (verifier 2026-10-06): the converse of the entry above. An acta whose event.actionType is refusal must carry the refusal object, mirroring the Java format gate (ActaCanonical.formatRejectionReasonOrNull, ACTA_REFUSAL_OBJECT_MISSING). Before this, a four-controls refusal acta with its refusal object removed matched the controls branch and was accepted; only the signature caught it.",
+      "if": { "required": ["event"], "properties": { "event": { "required": ["actionType"], "properties": { "actionType": { "const": "refusal" } } } } },
+      "then": { "required": ["refusal"] }
     }
   ]
 }

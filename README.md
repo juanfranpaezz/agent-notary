@@ -612,6 +612,36 @@ although USD 24,000 went to one payee whose budget is USD 20,000 a month. N6 is 
   the client).
 - **Not a gate.** It detects and records; stopping the payment would need gate mode, a later phase.
 
+## Acta validation: the schema and the Java parser agree (T-FZ-01, 2026-10-12)
+
+The acta JSON Schema (`schemas/current/fidez-acta.schema.json` and the schemas it references) and the Java parser
+(`ActaJson.fromJson`, then the format gate `ActaCanonical.formatRejectionReasonOrNull`) refuse the same files. The
+agreement is asserted both ways by `ActaStrictParseSchemaAgreementTest` (schema verdict equal to Java verdict, on
+signed documents, with the named refusal code on the refused side and a case that both accept on the other side) and by
+`FidezSchemasNumberBoundsTest`. What the verifier of 2026-10-06 found and what was done:
+
+- **Integers (A1).** Every `type: integer` states its range: int64, or int32 where the Java record reads an `int`
+  (`version`, `mandateVersion`, `rollingWindowCountIncludingThis`, `rollingWindowMaxCount`). `1e19`,
+  `9223372036854775808` and `-9223372036854775809` are refused by both (Java: `ACTA_JSON_TYPE_MISMATCH`).
+- **`1e-100000000` is refused as not an integer, and the schema verdict on a number is DEFINED over exact decimals.**
+  JSON Schema cannot see how a number is spelled, and a validator that parses numbers as binary doubles reads
+  `1e-100000000` as `0` (an integer) and accepts it. `FidezSchemas.parse` (and `violationsInFile`) therefore reads
+  numbers as exact decimals and normalises them (`FidezSchemas.exactNumbers`): an integral value becomes an integer
+  (clamped to +/-10^30 beyond 30 digits, so `1e100000000` is out of range without ever being materialised), a fraction
+  stays a decimal and fails the integer type. The pinned validator (networknt 1.4.3) accepts an exponent-form decimal
+  such as `1e19` against `maximum` when it is handed the raw decimal; that is why the normalisation exists.
+  **Documented exception:** a caller that hands `FidezSchemas.violations(name, JsonNode)` a tree it parsed itself with
+  a default Jackson mapper gets the double reading (`1e-100000000` is `0`, accepted). Java stays stricter there and
+  refuses it. Use `FidezSchemas.parse`.
+- **Date-times (A2).** Every `format: date-time` also carries the `pattern` Java accepts: `T` (or `t`) separator, `Z`
+  (or `z`) or a `+hh:mm` / `-hh:mm` offset, `-00:00` refused, no leading or trailing whitespace of any kind (the
+  pattern ends with `(?![\s\S])`, not `$`, so a trailing newline does not slip through). A space separator and a trailing
+  space, tab or newline are refused by both (Java: `ACTA_JSON_DATE_TIME_FORMAT`).
+- **Refusal events (A4).** An acta whose `event.actionType` is `refusal` must carry the `refusal` object. The schema
+  requires it (last top-level `allOf` entry), the format gate refuses its absence with `ACTA_FORMAT_UNSUPPORTED:
+  ACTA_REFUSAL_OBJECT_MISSING`, and ingest (`POST /api/actions`) answers `400 REFUSAL_FACTS_MALFORMED` before anything
+  is posted, so the notary never mints a refusal-typed event without it.
+
 ## Limits (honest, beta-1)
 
 - **Witness mode only.** The notary never blocks a payment. It records what happened and judges it

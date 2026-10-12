@@ -157,6 +157,10 @@ public final class ActaCanonical {
      *  string is unchanged. A refusal acta is always v5, whatever its mandate declares (plan v6 N23). */
     public static final String V5_REFUSAL_TAIL_TAG = "v5-refusal";
 
+    /** T-FZ-01 A4 (verifier 2026-10-06): the named reason of the format gate for an acta whose {@code event.actionType}
+     *  is "refusal" but that carries no {@code refusal} object. */
+    public static final String REFUSAL_OBJECT_MISSING_CODE = "ACTA_REFUSAL_OBJECT_MISSING";
+
     /** The acta salt is 256 bits, rendered as 64 lowercase hex characters. */
     public static final int ACTA_SALT_BYTES = 32;
 
@@ -588,6 +592,19 @@ public final class ActaCanonical {
             return "ACTA_FORMAT_UNSUPPORTED: acta declares format " + declared + " but this build signs and "
                     + "verifies " + ACTA_FORMAT_VERSION + " and " + ACTA_FORMAT_VERSION_V5 + " only. "
                     + "Re-notarize the action with this build.";
+        }
+        // T-FZ-01 A4 (verifier 2026-10-06): an acta whose event is a refusal carries the refusal object, whatever it
+        // declares. Refusal facts are signed only in the v5 tail; a refusal event without them is a receipt that does
+        // not say WHAT was refused, and under a four-controls mandate the control checks below would let it through
+        // to the signature alone. Named, and checked before any control reasoning.
+        if (record.event() != null
+                && com.agentnotary.core.model.RefusalFacts.ACTION_TYPE.equals(record.event().actionType())
+                && record.refusal() == null) {
+            return "ACTA_FORMAT_UNSUPPORTED: " + REFUSAL_OBJECT_MISSING_CODE + ": this acta's event is a refusal "
+                    + "(actionType \"refusal\") but the acta carries no refusal object (code, attemptedAmountMinor, "
+                    + "attemptedAsset, ledgerEventRef). A refusal receipt says WHAT was refused only through that object, "
+                    + "and it is signed only in the " + ACTA_FORMAT_VERSION_V5 + " tail, so the record is refused rather "
+                    + "than re-hashed without it.";
         }
         // Four-controls Run 1: the v5 tail is hashed only when the record declares v5, so the pairing
         // format <-> control fields is checked HERE, before any re-hash.

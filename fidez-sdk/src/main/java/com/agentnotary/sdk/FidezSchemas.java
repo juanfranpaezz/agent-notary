@@ -1,7 +1,12 @@
 package com.agentnotary.sdk;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.DecimalNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.networknt.schema.JsonSchema;
 import com.networknt.schema.JsonSchemaFactory;
 import com.networknt.schema.SchemaLocation;
@@ -10,6 +15,8 @@ import com.networknt.schema.SpecVersion;
 import com.networknt.schema.ValidationMessage;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -87,6 +94,13 @@ public final class FidezSchemas {
             MANDATE, MANDATE_REQUEST, ACTION_EVENT_REQUEST, INGEST_REFUSAL);
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /** The parse a schema verdict is DEFINED over (T-FZ-01 A1, verifier 2026-10-06): JSON numbers keep their exact
+     *  decimal value, then {@link #exactNumbers} normalises them. A binary double reads 1e-100000000 as 0.0 - an
+     *  integer - so the schema and the Java acta parser (which refuses it) disagreed; as an exact decimal it is a
+     *  fraction, and the integral values are bounded by the schema's int64 range. */
+    private static final ObjectMapper EXACT_DECIMAL_MAPPER =
+            new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
 
     private static final JsonSchemaFactory FACTORY = JsonSchemaFactory.getInstance(
             SpecVersion.VersionFlag.V202012,
@@ -166,7 +180,7 @@ public final class FidezSchemas {
 
     public static List<String> violationsInFile(String schemaFileName, Path jsonFile) {
         try {
-            return violations(schemaFileName, MAPPER.readTree(jsonFile.toFile()));
+            return violations(schemaFileName, exactNumbers(EXACT_DECIMAL_MAPPER.readTree(jsonFile.toFile())));
         } catch (IOException e) {
             throw new UncheckedIOException("Could not read " + jsonFile, e);
         }
@@ -186,9 +200,53 @@ public final class FidezSchemas {
         }
     }
 
+    /** Beyond this many integer digits a number is clamped (see {@link #exactNumbers}). */
+    private static final int MAX_EXACT_INTEGER_DIGITS = 30;
+
+    /**
+     * Normalises the numbers of an exact-decimal tree (T-FZ-01 A1, verifier 2026-10-06) so the validator compares them
+     * correctly: its range keywords read an integral-valued decimal written with an exponent (1e19, 1e100000000)
+     * through a wrapping long conversion and ACCEPT it (measured, networknt 1.4.3, FidezSchemasNumberBoundsTest), while
+     * a double-read tree makes 1e-100000000 the integer 0. An integral value becomes an integer (a long when it fits,
+     * else a BigInteger, clamped to +/-10^30 beyond 30 digits: the sign and "outside every range" are all a range keyword
+     * needs, and materialising 10^100000000 would be the CPU pin the Java parser refuses). A fraction stays a decimal,
+     * which the integer type refuses. The result is what the Java acta parser decides: an exact integer in range.
+     */
+    static JsonNode exactNumbers(JsonNode node) {
+        if (node instanceof ObjectNode object) {
+            for (String name : java.util.stream.StreamSupport.stream(
+                    java.util.Spliterators.spliteratorUnknownSize(object.fieldNames(), 0), false).toList()) {
+                object.set(name, exactNumbers(object.get(name)));
+            }
+            return object;
+        }
+        if (node instanceof ArrayNode array) {
+            for (int i = 0; i < array.size(); i++) {
+                array.set(i, exactNumbers(array.get(i)));
+            }
+            return array;
+        }
+        if (node instanceof DecimalNode decimal) {
+            BigDecimal value = decimal.decimalValue();
+            BigDecimal stripped = value.signum() == 0 ? BigDecimal.ZERO : value.stripTrailingZeros();
+            if (stripped.scale() > 0) {
+                return node;   // a fraction: the integer type refuses it
+            }
+            BigInteger integer;
+            if ((long) stripped.precision() - stripped.scale() > MAX_EXACT_INTEGER_DIGITS) {
+                integer = BigInteger.TEN.pow(MAX_EXACT_INTEGER_DIGITS).multiply(BigInteger.valueOf(stripped.signum()));
+            } else {
+                integer = stripped.toBigIntegerExact();
+            }
+            return integer.bitLength() < 64 ? JsonNodeFactory.instance.numberNode(integer.longValue())
+                    : JsonNodeFactory.instance.numberNode(integer);
+        }
+        return node;
+    }
+
     public static JsonNode parse(String json) {
         try {
-            return MAPPER.readTree(json);
+            return exactNumbers(EXACT_DECIMAL_MAPPER.readTree(json));
         } catch (IOException e) {
             throw new UncheckedIOException("Not parseable JSON", e);
         }

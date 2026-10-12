@@ -289,4 +289,35 @@ class RefusalIngestAuditChainHttpTest {
         assertEquals(before.path("checkedCount").asLong(), after.path("checkedCount").asLong(), after.toString());
         assertFalse(after.path("expectedHeadSeq").asLong() != before.path("expectedHeadSeq").asLong(), after.toString());
     }
+
+    /**
+     * A4 (T-FZ-01, verifier 2026-10-06): an event whose actionType is "refusal" but that carries NO refusal object is
+     * refused by name before anything is posted (it would otherwise book its amount as a payment and mint an acta that
+     * the format gate now refuses). Both ways: the same body WITH the object is ingested (201).
+     */
+    @Test
+    void aRefusalTypedEventWithoutTheRefusalObjectIsA400AndAppendsNothing() throws Exception {
+        String principal = "refusal-corp-a4";
+        String mandate = register(principal, false);
+        pay(principal, mandate, "vendor-a4", 4000);
+        JsonNode before = audit(principal);
+        for (long amount : new long[] {0L, 4000L}) {
+            com.fasterxml.jackson.databind.node.ObjectNode body = (com.fasterxml.jackson.databind.node.ObjectNode)
+                    JSON.readTree(refusalBody(mandate, "vendor-a4", "proposal:7:refusal:a4-" + amount, "OVER_DAILY_CAP",
+                            ATTEMPTED, "ledger-evt-a4", Instant.now().toString()));
+            body.remove("refusal");
+            body.put("amountMinor", amount);
+            HttpResponse<String> r = send("/api/actions", body.toString(), principal);
+            assertEquals(400, r.statusCode(), "fires (amount " + amount + "): " + r.body());
+            JsonNode err = JSON.readTree(r.body());
+            assertEquals("REFUSAL_FACTS_MALFORMED", err.path("code").asText(), r.body());
+            assertTrue(err.path("message").asText().contains("refusal object"), r.body());
+        }
+        JsonNode after = audit(principal);
+        assertEquals(before.path("checkedCount").asLong(), after.path("checkedCount").asLong(), after.toString());
+        assertEquals(before.path("expectedHeadSeq").asLong(), after.path("expectedHeadSeq").asLong(), after.toString());
+        HttpResponse<String> ok = send("/api/actions", refusalBody(mandate, "vendor-a4", "proposal:7:refusal:a4-ok",
+                "OVER_DAILY_CAP", ATTEMPTED, "ledger-evt-a4", Instant.now().toString()), principal);
+        assertEquals(201, ok.statusCode(), "does not fire: the same refusal WITH its object is ingested: " + ok.body());
+    }
 }

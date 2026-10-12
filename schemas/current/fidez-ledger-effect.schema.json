@@ -21,16 +21,24 @@
       "$ref": "https://fidez.dev/schemas/current/fidez-ledger-account-ref.schema.json"
     },
     "debitPreBalanceMinor": {
-      "type": "integer"
+      "type": "integer",
+      "minimum": -9223372036854775808,
+      "maximum": 9223372036854775807
     },
     "debitPostBalanceMinor": {
-      "type": "integer"
+      "type": "integer",
+      "minimum": -9223372036854775808,
+      "maximum": 9223372036854775807
     },
     "creditPreBalanceMinor": {
-      "type": "integer"
+      "type": "integer",
+      "minimum": -9223372036854775808,
+      "maximum": 9223372036854775807
     },
     "creditPostBalanceMinor": {
-      "type": "integer"
+      "type": "integer",
+      "minimum": -9223372036854775808,
+      "maximum": 9223372036854775807
     }
   }
 }
