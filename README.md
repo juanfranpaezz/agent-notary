@@ -1,16 +1,58 @@
-# Agent Notary — Phase 0, acta formats `agent-notary-acta/v4` and `agent-notary-acta/v5`
+# Agent Notary (Fidez): tamper-evident, post-quantum signed receipts for AI agent actions and refusals
 
-Agent Notary is a **SaaS for AI agents**, not an "AI SaaS". It is a deterministic, no-model witness
-and verifier for money-moving actions an AI agent takes on behalf of a human or a company. Every
-verdict it produces comes from six fixed, auditable rules — never from a model. The AI in this project
-built the code; no AI is in the proof itself. That separation from any model vendor is the whole point:
-an agent built on any model, from any vendor, can be notarized the same way.
+**Agent Notary (Fidez)** is a deterministic witness and verifier for the money-moving actions an AI agent
+takes on behalf of a human or a company, including the actions the agent **refuses**. Every action or
+refusal is checked against the limits its owner set and sealed into an **acta**: a portable receipt,
+chained by SHA-256 and signed with **ML-DSA-65** (FIPS 204, post-quantum), that anyone can re-verify
+offline, without trusting the service or any model vendor.
 
-Read `ACTA-SPEC-v0.md` (not shipped in this repo — see the harness project's
-`meta/ventures/agent-notary/ACTA-SPEC-v0.md`) for the full specification this beta implements. In
-short: a **mandate** sets the limits an agent may act under; every **action** the agent takes is
-witnessed after the fact; a deterministic **verifier** checks six invariants against the mandate and
-the ledger; the result is signed and chained into an **acta** — a portable, offline-verifiable receipt.
+| | |
+|---|---|
+| Stack | Java 21, Spring Boot 3.5, Maven, BouncyCastle (`bcprov-jdk18on` 1.84) for ML-DSA-65 |
+| Modules | 4: `notary-core`, `notary-app`, `acta-verify-cli`, `fidez-sdk` |
+| Tests | 852 (478 + 80 + 267 + 27 across the four modules), zero skipped, zero disabled |
+| Acta formats | `agent-notary-acta/v4` and `agent-notary-acta/v5` (v5 adds signed refusal receipts) |
+| License | Apache-2.0 |
+
+## Quick start
+
+Requires a Java 21 JDK and Maven.
+
+```
+mvn -q package     # builds the service jar, the offline verifier jar and the SDK
+mvn test           # runs the whole suite
+```
+
+Then run the end-to-end demo (details and the PowerShell variant are in [How to run](#how-to-run)):
+
+```
+demo/run-demo.sh                                          # macOS/Linux, or Git Bash with curl and jq
+powershell -ExecutionPolicy Bypass -File demo\run-demo.ps1  # Windows, PowerShell only
+```
+
+The demo registers one mandate, submits three actions (the third exceeds the per-transaction limit),
+prints the three actas and verifies them offline with `acta-verify.jar`: **PASS, PASS, FAIL**, naming
+the rule that failed.
+
+## Architecture at a glance
+
+1. A **mandate** sets the limits an agent may act under (per-transaction and per-day caps, currencies,
+   counterparty lists, optional approval and velocity rules).
+2. Each **action** or **refusal** event is witnessed after the fact. This is witness mode: the notary
+   records and judges, it never blocks a payment.
+3. Every witnessed action posts to a **double-entry ledger** in integer minor units.
+4. A deterministic **verifier** checks six fixed invariants against the mandate and the ledger.
+5. The result becomes an **acta**, chained to the previous one and signed with ML-DSA-65, fetchable
+   over REST and re-verifiable offline with the `acta-verify-cli` module. The `fidez-sdk` module holds
+   the JSON Schemas of every wire document, a validator and a thin replay client.
+
+Agent Notary is a **SaaS for AI agents**, not an "AI SaaS". Every verdict it produces comes from six
+fixed, auditable rules, never from a model. The AI in this project built the code; no AI is in the
+proof itself. That separation from any model vendor is the whole point: an agent built on any model,
+from any vendor, can be notarized the same way.
+
+Read `ACTA-SPEC-v0.md` (not shipped in this repo; see the harness project's
+`meta/ventures/agent-notary/ACTA-SPEC-v0.md`) for the full specification this beta implements.
 
 ## What this beta actually does
 
