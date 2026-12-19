@@ -51,8 +51,7 @@ fixed, auditable rules, never from a model. The AI in this project built the cod
 proof itself. That separation from any model vendor is the whole point: an agent built on any model,
 from any vendor, can be notarized the same way.
 
-Read `ACTA-SPEC-v0.md` (not shipped in this repo; see the harness project's
-`meta/ventures/agent-notary/ACTA-SPEC-v0.md`) for the full specification this beta implements.
+The full specification this beta implements, `ACTA-SPEC-v0.md`, is not shipped in this repository.
 
 ## What this beta actually does
 
@@ -69,9 +68,9 @@ Read `ACTA-SPEC-v0.md` (not shipped in this repo; see the harness project's
    per-day cadence), approval present when required, rail match, chain continuity.
 5. **Hash chain + ML-DSA signing** (`chain` and `sign` packages) — each acta is chained by SHA-256 to
    the previous one and signed with **ML-DSA-65 (FIPS 204, post-quantum)** via BouncyCastle
-   (`bcprov-jdk18on` 1.84), reusing the exact JCA calls proven out in the CEO's LedgerMind project
-   (`C:\me\MCPs finance 1\ledgermind`, same author — see `BcMlDsaSigner`'s javadoc for the precise
-   reuse). **This is real ML-DSA, not a placeholder** — see "ML-DSA is real" below.
+   (`bcprov-jdk18on` 1.84), reusing the exact JCA calls proven out in
+   [LedgerMind](https://github.com/juanfranpaezz/ledgermind), the double-entry ledger by the same
+   author (see `BcMlDsaSigner`'s javadoc for the precise reuse). **This is real ML-DSA, not a placeholder** — see "ML-DSA is real" below.
 6. **Acta output** (`acta` package) — a JSON record with its verdicts, hash and detached signature,
    fetchable over REST, and re-verifiable completely offline.
 7. **Offline verifier CLI** (`acta-verify-cli` module) — `java -jar acta-verify.jar <acta.json>
@@ -225,7 +224,7 @@ default key). On first start it generates a new ML-DSA-65 key pair into that dir
 
 ### The key file passphrase (since 2026-09-26)
 
-Founder decision of 25-09-2026: the private key file gets a password, its backup lives outside his
+Design decision of 25-09-2026: the private key file gets a password, its backup lives outside the
 home directory, and the service accepts that it no longer starts unattended. What the code does:
 
 - **Format.** `notary-private.key` is a standard PKCS#8 `EncryptedPrivateKeyInfo`, PEM

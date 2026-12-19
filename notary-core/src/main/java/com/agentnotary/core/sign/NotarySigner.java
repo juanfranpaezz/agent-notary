@@ -2,7 +2,7 @@ package com.agentnotary.core.sign;
 
 /**
  * Crypto-agile signer interface (pattern lifted from LedgerMind's {@code JournalSigner}, same author:
- * see {@code C:\me\MCPs finance 1\ledgermind\src\main\java\com\ledgermind\ledger\JournalSigner.java}).
+ * see {@code JournalSigner} in LedgerMind, github.com/juanfranpaezz/ledgermind).
  * The v1 implementation ({@link BcMlDsaSigner}) is ML-DSA (FIPS 204, post-quantum); the interface
  * allows rotating to a hybrid or a different scheme without touching the domain.
  *
